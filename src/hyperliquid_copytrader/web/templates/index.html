@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hyperliquid Copytrader</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --text: #18202a;
+      --muted: #5d6877;
+      --line: #d9dee7;
+      --accent: #1167b1;
+      --danger: #b42318;
+      --ok: #067647;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      letter-spacing: 0;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+    }
+    h1 { margin: 0; font-size: 21px; font-weight: 700; }
+    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 700; }
+    main { padding: 18px 24px 30px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 14px;
+    }
+    section {
+      grid-column: span 6;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 14px;
+      min-width: 0;
+    }
+    section.wide { grid-column: span 12; }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 32px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      font-weight: 700;
+      color: var(--ok);
+      background: #f2fbf7;
+    }
+    .status.danger { color: var(--danger); background: #fff5f4; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    button, input {
+      height: 34px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--text);
+      padding: 0 10px;
+      font: inherit;
+    }
+    button {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #fff;
+      cursor: pointer;
+    }
+    button.secondary { color: var(--accent); background: #fff; }
+    button.danger { border-color: var(--danger); background: var(--danger); }
+    dl {
+      display: grid;
+      grid-template-columns: 180px minmax(0, 1fr);
+      gap: 8px 12px;
+      margin: 0;
+      font-size: 14px;
+    }
+    dt { color: var(--muted); }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      table-layout: fixed;
+    }
+    th, td {
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+      padding: 8px 6px;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+    }
+    th { color: var(--muted); font-weight: 700; }
+    pre {
+      margin: 0;
+      max-height: 240px;
+      overflow: auto;
+      white-space: pre-wrap;
+      font-size: 12px;
+    }
+    @media (max-width: 900px) {
+      header { align-items: flex-start; flex-direction: column; }
+      section { grid-column: span 12; }
+      dl { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Hyperliquid Copytrader</h1>
+      <div>{{ dashboard.source_wallet }}</div>
+    </div>
+    <div class="status{% if dashboard.safe_mode.enabled %} danger{% endif %}">
+      {% if dashboard.safe_mode.enabled %}Paused{% else %}Active{% endif %}
+    </div>
+  </header>
+  <main class="grid">
+    <section>
+      <h2>Status</h2>
+      <dl>
+        <dt>Mode</dt><dd>{{ dashboard.mode }}</dd>
+        <dt>Follower</dt><dd>{{ dashboard.follower_account }}</dd>
+        <dt>Safe reason</dt><dd>{{ dashboard.safe_mode.reason }}</dd>
+        <dt>Safe detail</dt><dd>{{ dashboard.safe_mode.detail }}</dd>
+        <dt>Kill switch</dt><dd>{{ dashboard.ops.kill_switch_path }}{% if dashboard.ops.kill_switch_active %} active{% else %} clear{% endif %}</dd>
+        <dt>Pending intents</dt><dd>{{ dashboard.ops.pending_intent_count }} / {{ dashboard.ops.max_open_intents }}</dd>
+        <dt>Action rate</dt><dd>{{ dashboard.runtime.rate_limiter_events }} memory, {{ dashboard.runtime.persistent_rate_limiter_events }} journal / {{ dashboard.ops.max_exchange_actions_per_minute }} per minute</dd>
+        <dt>Circuit breaker</dt><dd>{% if dashboard.runtime.circuit_breaker_open %}open{% else %}closed{% endif %}, {{ dashboard.runtime.circuit_breaker_failures }} memory, {{ dashboard.runtime.persistent_circuit_breaker_failures }} journal failures</dd>
+        <dt>Runtime lease</dt><dd>{{ dashboard.runtime.exchange_lease_status }}{% if dashboard.runtime.exchange_lease %}, {{ dashboard.runtime.exchange_lease_ms_remaining }}ms remaining{% endif %}</dd>
+        <dt>GUI token</dt><dd>{% if dashboard.ops.gui_token_configured %}configured{% else %}not configured{% endif %}</dd>
+        <dt>Security audit</dt><dd>{% if dashboard.security.passed %}passed{% else %}failed{% endif %}</dd>
+        <dt>Source events</dt><dd>{{ dashboard.runtime_state.source_event_count }}</dd>
+        <dt>Desired states</dt><dd>{{ dashboard.runtime_state.desired_state_count }}</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Controls</h2>
+      <div class="toolbar">
+        <form method="post" action="/controls/run-once"><input type="hidden" name="operator_token" value="{{ operator_token }}"><button type="submit">Run Once</button></form>
+        <form method="post" action="/controls/reconcile"><input type="hidden" name="operator_token" value="{{ operator_token }}"><button class="secondary" type="submit">Reconcile</button></form>
+        <form method="post" action="/controls/settle-pending"><input type="hidden" name="operator_token" value="{{ operator_token }}"><button class="secondary" type="submit">Settle Pending</button></form>
+        <form method="post" action="/controls/resume"><input type="hidden" name="operator_token" value="{{ operator_token }}"><button class="secondary" type="submit">Reconcile & Resume</button></form>
+        <form method="post" action="/controls/pause"><input type="hidden" name="operator_token" value="{{ operator_token }}"><button class="danger" type="submit">Pause</button></form>
+      </div>
+      <form class="toolbar" method="post" action="/controls/testnet-smoke" style="margin-top: 10px;">
+        <input type="hidden" name="operator_token" value="{{ operator_token }}">
+        <input name="coin" value="BTC" aria-label="Coin">
+        <input name="size" value="0.0001" aria-label="Size">
+        <button type="submit">Testnet Smoke</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Risk Config</h2>
+      <dl>
+      {% for key, value in dashboard.risk.items() %}
+        <dt>{{ key }}</dt><dd>{{ value }}</dd>
+      {% endfor %}
+      </dl>
+    </section>
+
+    <section>
+      <h2>Paper Positions</h2>
+      <pre>{{ dashboard.paper_positions | tojson(indent=2) }}</pre>
+    </section>
+
+    <section class="wide">
+      <h2>Pending Intents</h2>
+      <table>
+        <thead><tr><th>Seq</th><th>Coin</th><th>Action</th><th>Status</th><th>Cloid</th></tr></thead>
+        <tbody>
+        {% for row in dashboard.recent_intents %}
+          <tr>
+            <td>{{ row.seq }}</td>
+            <td>{{ row.coin }}</td>
+            <td>{{ row.action }}</td>
+            <td>{{ row.status }}</td>
+            <td>{{ row.cloid }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="wide">
+      <h2>Recent Source Events</h2>
+      <table>
+        <thead><tr><th>Seq</th><th>Type</th><th>Exchange Time</th><th>Key</th></tr></thead>
+        <tbody>
+        {% for row in dashboard.recent_source_events %}
+          <tr>
+            <td>{{ row.seq }}</td>
+            <td>{{ row.event_type }}</td>
+            <td>{{ row.exchange_ts_ms }}</td>
+            <td>{{ row.idempotency_key }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="wide">
+      <h2>Execution Reports</h2>
+      <table>
+        <thead><tr><th>Seq</th><th>Status</th><th>Exchange</th><th>Cloid</th></tr></thead>
+        <tbody>
+        {% for row in dashboard.recent_reports %}
+          <tr>
+            <td>{{ row.seq }}</td>
+            <td>{{ row.status }}</td>
+            <td>{{ row.exchange_status }}</td>
+            <td>{{ row.cloid }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="wide">
+      <h2>Follower Reconcile / Open Orders</h2>
+      <table>
+        <thead><tr><th>Seq</th><th>Account</th><th>Source</th><th>Observed</th><th>Payload</th></tr></thead>
+        <tbody>
+        {% for row in dashboard.recent_reconciles %}
+          <tr>
+            <td>{{ row.seq }}</td>
+            <td>{{ row.account }}</td>
+            <td>{{ row.source }}</td>
+            <td>{{ row.observed_ms }}</td>
+            <td><pre>{{ row.payload_json }}</pre></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

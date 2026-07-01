@@ -1,0 +1,524 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from decimal import Decimal
+from time import sleep
+from typing import Any, Protocol
+
+from ..cloid import deterministic_cloid, validate_cloid
+from ..config import AppConfig, MAINNET_REST
+from ..models import (
+    ExecutionReport,
+    FollowerIntent,
+    IntentAction,
+    IntentStatus,
+    OpenOrder,
+    Position,
+    ReconcileSnapshot,
+    now_ms,
+    parse_decimal,
+)
+from ..observer import parse_clearinghouse_positions, parse_open_orders
+
+
+class ExecutionAdapter(Protocol):
+    def account_preflight(self) -> list[str]:
+        ...
+
+    def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
+        ...
+
+    def place_limit_order(
+        self,
+        *,
+        coin: str,
+        side: str,
+        size: Decimal,
+        price: Decimal,
+        cloid: str,
+        reduce_only: bool = False,
+        tif: str = "Gtc",
+    ) -> ExecutionReport:
+        ...
+
+    def cancel_by_cloid(self, coin: str, cloid: str) -> ExecutionReport:
+        ...
+
+    def order_status(self, cloid_or_oid: str | int) -> dict[str, Any]:
+        ...
+
+    def update_leverage(self, coin: str, leverage: int, is_cross: bool = True) -> ExecutionReport:
+        ...
+
+    def reconcile(self) -> ReconcileSnapshot:
+        ...
+
+
+class HyperliquidExecutionAdapter:
+    def __init__(self, config: AppConfig):
+        self.config = config
+        self.account = config.exchange.follower_account_address.lower()
+        self.base_url = config.rest_url
+        self._info = None
+        self._exchange = None
+
+    def _load_sdk(self) -> tuple[Any, Any, Any, Any]:
+        try:
+            from eth_account import Account
+            from hyperliquid.exchange import Exchange
+            from hyperliquid.info import Info
+            from hyperliquid.utils.types import Cloid
+        except Exception as exc:  # pragma: no cover - environment path
+            raise RuntimeError(f"official Hyperliquid SDK is not importable: {exc}") from exc
+        return Account, Exchange, Info, Cloid
+
+    @property
+    def info(self) -> Any:
+        if self._info is None:
+            _, _, Info, _ = self._load_sdk()
+            self._info = Info(
+                self.base_url,
+                skip_ws=True,
+                timeout=float(self.config.ops.info_timeout_s),
+            )
+        return self._info
+
+    @property
+    def exchange(self) -> Any:
+        if self._exchange is None:
+            Account, Exchange, _, _ = self._load_sdk()
+            wallet = Account.from_key(self.config.exchange.api_private_key)
+            self._exchange = Exchange(
+                wallet,
+                base_url=self.base_url,
+                account_address=self.account,
+                vault_address=self.config.exchange.vault_address or None,
+                timeout=float(self.config.ops.exchange_action_timeout_s),
+            )
+        return self._exchange
+
+    def account_preflight(self) -> list[str]:
+        blockers: list[str] = []
+        if not self.account:
+            blockers.append("follower account address missing")
+            return blockers
+        if not self.config.exchange.api_private_key:
+            blockers.append("api private key missing")
+            return blockers
+        try:
+            state = self.info.user_state(self.account)
+            self.info.open_orders(self.account)
+        except Exception as exc:
+            blockers.append(f"Hyperliquid account query failed: {exc}")
+            return blockers
+        if not isinstance(state, dict):
+            blockers.append("Hyperliquid account query returned non-object state")
+        if self.config.mode.value == "live" and self.base_url != MAINNET_REST:
+            blockers.append("live mode must use mainnet REST URL")
+        return blockers
+
+    def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
+        if intent.action == IntentAction.NOOP or intent.status == IntentStatus.SKIPPED:
+            return ExecutionReport(
+                report_id=deterministic_cloid("report", intent.intent_id, "skipped"),
+                intent_id=intent.intent_id,
+                cloid=intent.cloid,
+                status=IntentStatus.SKIPPED,
+                exchange_status="skipped",
+                exchange_ts_ms=now_ms(),
+                payload={"reason": intent.reason},
+            )
+        validate_cloid(intent.cloid)
+        _, _, _, Cloid = self._load_sdk()
+        try:
+            response = self.exchange.order(
+                intent.coin,
+                is_buy=intent.side == "buy",
+                sz=float(intent.size),
+                limit_px=float(intent.price or Decimal("0")),
+                order_type={"limit": {"tif": "Ioc"}},
+                reduce_only=intent.reduce_only,
+                cloid=Cloid.from_str(intent.cloid),
+            )
+        except Exception as exc:
+            return ExecutionReport(
+                report_id=deterministic_cloid("report", intent.intent_id, "exception", str(exc)),
+                intent_id=intent.intent_id,
+                cloid=intent.cloid,
+                status=IntentStatus.REJECTED,
+                exchange_status="exception",
+                exchange_ts_ms=now_ms(),
+                payload={"error": str(exc)},
+            )
+        status, exchange_status, filled_size = classify_action_response(
+            response,
+            expected_size=intent.size,
+        )
+        payload = {"response": response, "expected_size": intent.size}
+        if filled_size is not None:
+            payload["filled_size"] = filled_size
+        return ExecutionReport(
+            report_id=deterministic_cloid("report", intent.intent_id, response),
+            intent_id=intent.intent_id,
+            cloid=intent.cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=now_ms(),
+            payload=payload,
+        )
+
+    def place_limit_order(
+        self,
+        *,
+        coin: str,
+        side: str,
+        size: Decimal,
+        price: Decimal,
+        cloid: str,
+        reduce_only: bool = False,
+        tif: str = "Gtc",
+    ) -> ExecutionReport:
+        validate_cloid(cloid)
+        _, _, _, Cloid = self._load_sdk()
+        try:
+            response = self.exchange.order(
+                coin,
+                is_buy=side == "buy",
+                sz=float(size),
+                limit_px=float(price),
+                order_type={"limit": {"tif": tif}},
+                reduce_only=reduce_only,
+                cloid=Cloid.from_str(cloid),
+            )
+        except Exception as exc:
+            return ExecutionReport(
+                report_id=deterministic_cloid("limit-report", cloid, "exception", str(exc)),
+                intent_id="limit:" + cloid,
+                cloid=cloid,
+                status=IntentStatus.REJECTED,
+                exchange_status="exception",
+                exchange_ts_ms=now_ms(),
+                payload={"error": str(exc)},
+            )
+        status, exchange_status, filled_size = classify_action_response(
+            response,
+            expected_size=size,
+        )
+        payload = {"response": response, "tif": tif, "expected_size": size}
+        if filled_size is not None:
+            payload["filled_size"] = filled_size
+        return ExecutionReport(
+            report_id=deterministic_cloid("limit-report", cloid, response),
+            intent_id="limit:" + cloid,
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=now_ms(),
+            payload=payload,
+        )
+
+    def cancel_by_cloid(self, coin: str, cloid: str) -> ExecutionReport:
+        validate_cloid(cloid)
+        _, _, _, Cloid = self._load_sdk()
+        try:
+            response = self.exchange.cancel_by_cloid(coin, Cloid.from_str(cloid))
+        except Exception as exc:
+            return ExecutionReport(
+                report_id=deterministic_cloid("cancel-report", cloid, "exception", str(exc)),
+                intent_id="cancel:" + cloid,
+                cloid=cloid,
+                status=IntentStatus.REJECTED,
+                exchange_status="exception",
+                exchange_ts_ms=now_ms(),
+                payload={"error": str(exc)},
+            )
+        status, exchange_status, _ = classify_action_response(response)
+        return ExecutionReport(
+            report_id=deterministic_cloid("cancel-report", cloid, response),
+            intent_id="cancel:" + cloid,
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=now_ms(),
+            payload={"response": response},
+        )
+
+    def order_status(self, cloid_or_oid: str | int) -> dict[str, Any]:
+        return self.info.query_order_by_oid(self.account, cloid_or_oid)
+
+    def update_leverage(self, coin: str, leverage: int, is_cross: bool = True) -> ExecutionReport:
+        observed = now_ms()
+        cloid = deterministic_cloid("leverage", self.account, coin, leverage, is_cross)
+        try:
+            response = self.exchange.update_leverage(int(leverage), coin, is_cross=is_cross)
+        except Exception as exc:
+            return ExecutionReport(
+                report_id=deterministic_cloid("leverage-report", cloid, "exception", str(exc), observed),
+                intent_id=f"leverage:{coin}:{leverage}",
+                cloid=cloid,
+                status=IntentStatus.REJECTED,
+                exchange_status="exception",
+                exchange_ts_ms=observed,
+                payload={"coin": coin, "leverage": leverage, "is_cross": is_cross, "error": str(exc)},
+            )
+        status, exchange_status = classify_leverage_response(response)
+        return ExecutionReport(
+            report_id=deterministic_cloid("leverage-report", cloid, response, observed),
+            intent_id=f"leverage:{coin}:{leverage}",
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=observed,
+            payload={"coin": coin, "leverage": leverage, "is_cross": is_cross, "response": response},
+        )
+
+    def reconcile(self) -> ReconcileSnapshot:
+        observed = now_ms()
+        state = self.info.user_state(self.account)
+        orders = self.info.open_orders(self.account)
+        return ReconcileSnapshot(
+            snapshot_id=deterministic_cloid("follower-reconcile", self.account, observed, state, orders),
+            account=self.account,
+            positions=parse_clearinghouse_positions(state, observed),
+            open_orders=parse_open_orders(orders, observed),
+            observed_ms=observed,
+            source="hyperliquid-info",
+            payload={"clearinghouseState": state, "openOrders": orders},
+        )
+
+
+def classify_action_response(
+    response: Any, *, expected_size: Decimal | None = None
+) -> tuple[IntentStatus, str, Decimal | None]:
+    filled_size = _first_filled_size(response)
+    if (
+        expected_size is not None
+        and filled_size is not None
+    ):
+        if filled_size <= 0:
+            return IntentStatus.ACKED, "no_fill", filled_size
+        if filled_size < expected_size:
+            return IntentStatus.ACKED, "partial_fill", filled_size
+    text = str(response).lower()
+    if "error" in text or "rejected" in text:
+        return IntentStatus.REJECTED, "rejected", filled_size
+    if "filled" in text:
+        return IntentStatus.FILLED, "filled", filled_size
+    if "canceled" in text or "cancelled" in text:
+        return IntentStatus.CANCELED, "canceled", filled_size
+    return IntentStatus.ACKED, "acked", filled_size
+
+
+def classify_leverage_response(response: Any) -> tuple[IntentStatus, str]:
+    text = str(response).lower()
+    if "error" in text or "rejected" in text:
+        return IntentStatus.REJECTED, "rejected"
+    if isinstance(response, dict):
+        status = str(response.get("status", "")).lower()
+        body = response.get("response")
+        if status == "ok" and isinstance(body, dict):
+            response_type = str(body.get("type", "")).lower()
+            data = body.get("data")
+            data_status = str(data.get("status", "")).lower() if isinstance(data, dict) else ""
+            if response_type == "updateleverage" and data_status in {"success", "ok"}:
+                return IntentStatus.ACKED, "leverage_updated"
+    return IntentStatus.REJECTED, "ambiguous_leverage_response"
+
+
+def _first_filled_size(value: Any) -> Decimal | None:
+    if isinstance(value, dict):
+        if "filled" in value:
+            filled = value["filled"]
+            if isinstance(filled, dict):
+                for key in ("totalSz", "sz", "size"):
+                    if filled.get(key) is not None:
+                        return parse_decimal(filled[key])
+            return None
+        for item in value.values():
+            found = _first_filled_size(item)
+            if found is not None:
+                return found
+    if isinstance(value, list):
+        for item in value:
+            found = _first_filled_size(item)
+            if found is not None:
+                return found
+    return None
+
+
+def classify_order_status(payload: Any) -> tuple[IntentStatus | None, str]:
+    """Classify Hyperliquid orderStatus-like payloads without assuming one schema shape."""
+
+    statuses = [value.lower() for value in _status_strings(payload)]
+    if not statuses:
+        return None, "unknown"
+    if any("filled" in status for status in statuses):
+        return IntentStatus.FILLED, _first_matching(statuses, "filled")
+    if any("rejected" in status for status in statuses):
+        return IntentStatus.REJECTED, _first_matching(statuses, "rejected")
+    if any("canceled" in status or "cancelled" in status for status in statuses):
+        return IntentStatus.CANCELED, _first_matching(statuses, "cancel")
+    if any(status in {"open", "resting", "triggered", "active"} for status in statuses):
+        return IntentStatus.ACKED, _first_matching(statuses, "open", "resting", "triggered", "active")
+    if any(status in {"unknown", "missing", "notfound", "not_found"} for status in statuses):
+        return None, _first_matching(statuses, "unknown", "missing", "not")
+    return None, statuses[0]
+
+
+def _status_strings(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        found: list[str] = []
+        for key, item in value.items():
+            if str(key).lower() in {"status", "orderstatus", "state"} and isinstance(item, str):
+                found.append(item)
+            found.extend(_status_strings(item))
+        return found
+    if isinstance(value, list):
+        found = []
+        for item in value:
+            found.extend(_status_strings(item))
+        return found
+    if isinstance(value, str):
+        return [value]
+    return []
+
+
+def _first_matching(statuses: list[str], *needles: str) -> str:
+    for status in statuses:
+        if any(needle in status for needle in needles):
+            return status
+    return statuses[0] if statuses else "unknown"
+
+
+@dataclass
+class FakeExecutionAdapter:
+    account: str = "0xf000000000000000000000000000000000000000"
+    preflight_blockers: list[str] = field(default_factory=list)
+    positions: dict[str, Position] = field(default_factory=dict)
+    open_orders: list[OpenOrder] = field(default_factory=list)
+    reports: list[ExecutionReport] = field(default_factory=list)
+    status_by_cloid: dict[str, dict[str, Any]] = field(default_factory=dict)
+    leverage_updates: list[tuple[str, int, bool]] = field(default_factory=list)
+    forced_status: IntentStatus | None = None
+    delay_s: float = 0.0
+
+    def account_preflight(self) -> list[str]:
+        return list(self.preflight_blockers)
+
+    def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
+        if self.delay_s:
+            sleep(self.delay_s)
+        status = self.forced_status
+        if status is None:
+            status = IntentStatus.ACKED if intent.status != IntentStatus.SKIPPED else IntentStatus.SKIPPED
+        report = ExecutionReport(
+            report_id=deterministic_cloid("fake-report", intent.intent_id, len(self.reports)),
+            intent_id=intent.intent_id,
+            cloid=intent.cloid,
+            status=status,
+            exchange_status=status.value,
+            exchange_ts_ms=now_ms(),
+            payload={"intent": intent},
+        )
+        self.reports.append(report)
+        if intent.status != IntentStatus.SKIPPED and status != IntentStatus.REJECTED:
+            self.status_by_cloid[intent.cloid] = {"status": "open", "order": {"cloid": intent.cloid}}
+        return report
+
+    def place_limit_order(
+        self,
+        *,
+        coin: str,
+        side: str,
+        size: Decimal,
+        price: Decimal,
+        cloid: str,
+        reduce_only: bool = False,
+        tif: str = "Gtc",
+    ) -> ExecutionReport:
+        if self.delay_s:
+            sleep(self.delay_s)
+        status = self.forced_status or IntentStatus.ACKED
+        report = ExecutionReport(
+            report_id=deterministic_cloid("fake-limit", cloid, len(self.reports)),
+            intent_id="limit:" + cloid,
+            cloid=cloid,
+            status=status,
+            exchange_status=status.value,
+            exchange_ts_ms=now_ms(),
+            payload={"coin": coin, "side": side, "size": size, "price": price, "tif": tif},
+        )
+        if status != IntentStatus.REJECTED:
+            self.open_orders.append(
+                OpenOrder(
+                    coin=coin,
+                    side=side,
+                    size=size,
+                    price=price,
+                    cloid=cloid,
+                    reduce_only=reduce_only,
+                    updated_ms=now_ms(),
+                )
+            )
+            self.status_by_cloid[cloid] = {"status": "open"}
+        self.reports.append(report)
+        return report
+
+    def cancel_by_cloid(self, coin: str, cloid: str) -> ExecutionReport:
+        self.status_by_cloid[cloid] = {"status": "canceled"}
+        self.open_orders = [order for order in self.open_orders if order.cloid != cloid]
+        report = ExecutionReport(
+            report_id=deterministic_cloid("fake-cancel", cloid, len(self.reports)),
+            intent_id="cancel:" + cloid,
+            cloid=cloid,
+            status=IntentStatus.CANCELED,
+            exchange_status="canceled",
+            exchange_ts_ms=now_ms(),
+            payload={"coin": coin, "cloid": cloid},
+        )
+        self.reports.append(report)
+        return report
+
+    def order_status(self, cloid_or_oid: str | int) -> dict[str, Any]:
+        return self.status_by_cloid.get(str(cloid_or_oid), {"status": "unknown"})
+
+    def update_leverage(self, coin: str, leverage: int, is_cross: bool = True) -> ExecutionReport:
+        if self.delay_s:
+            sleep(self.delay_s)
+        status = self.forced_status or IntentStatus.ACKED
+        cloid = deterministic_cloid("fake-leverage", self.account, coin, leverage, is_cross)
+        exchange_status = "leverage_updated" if status == IntentStatus.ACKED else status.value
+        payload: dict[str, Any] = {"coin": coin, "leverage": leverage, "is_cross": is_cross}
+        if status == IntentStatus.REJECTED:
+            payload["error"] = "leverage update rejected"
+        report = ExecutionReport(
+            report_id=deterministic_cloid("fake-leverage-report", cloid, len(self.reports)),
+            intent_id=f"leverage:{coin}:{leverage}",
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=now_ms(),
+            payload=payload,
+        )
+        self.reports.append(report)
+        if status == IntentStatus.ACKED:
+            self.leverage_updates.append((coin, leverage, is_cross))
+            if coin in self.positions:
+                self.positions[coin] = replace(
+                    self.positions[coin],
+                    leverage=leverage,
+                    updated_ms=now_ms(),
+                )
+        return report
+
+    def reconcile(self) -> ReconcileSnapshot:
+        observed = now_ms()
+        return ReconcileSnapshot(
+            snapshot_id=deterministic_cloid("fake-reconcile", observed, self.positions, self.open_orders),
+            account=self.account,
+            positions=dict(self.positions),
+            open_orders=list(self.open_orders),
+            observed_ms=observed,
+            source="fake",
+            payload={},
+        )
