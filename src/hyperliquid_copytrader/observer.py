@@ -124,11 +124,30 @@ def source_state_key(
     )
 
 
-def source_planning_key(source_wallet: str, positions: dict[str, Position]) -> str:
+def source_planning_exposure_key(source_wallet: str, positions: dict[str, Position]) -> str:
     return deterministic_cloid(
-        "source-planning",
+        "source-planning-exposure",
         source_wallet.lower(),
         _stable_positions(positions),
+    )
+
+
+def source_planning_key(
+    source_wallet: str,
+    *,
+    planning_exposure_key: str,
+    event_key: str,
+    previous: tuple[str, str] | None = None,
+) -> str:
+    if previous is not None:
+        previous_exposure_key, previous_planning_key = previous
+        if previous_exposure_key == planning_exposure_key:
+            return previous_planning_key
+    return deterministic_cloid(
+        "source-planning-epoch",
+        source_wallet.lower(),
+        planning_exposure_key,
+        event_key,
     )
 
 
@@ -284,9 +303,16 @@ class SourceObserver:
         positions = parse_clearinghouse_positions(state, observed)
         orders = parse_open_orders(open_orders, observed)
         state_key = source_state_key(self.source_wallet, positions, orders)
-        planning_key = source_planning_key(self.source_wallet, positions)
+        planning_exposure_key = source_planning_exposure_key(self.source_wallet, positions)
+        event_key = deterministic_cloid("source-reconcile", self.source_wallet, observed, positions, orders)
+        planning_key = source_planning_key(
+            self.source_wallet,
+            planning_exposure_key=planning_exposure_key,
+            event_key=event_key,
+            previous=self._previous_planning_identity(),
+        )
         event = SourceEvent(
-            idempotency_key=deterministic_cloid("source-reconcile", self.source_wallet, observed, positions, orders),
+            idempotency_key=event_key,
             event_type=SourceEventType.RECONCILE,
             source_wallet=self.source_wallet,
             exchange_ts_ms=observed,
@@ -296,6 +322,7 @@ class SourceObserver:
                 "open_orders": orders,
                 "mids": mids_raw,
                 "state_key": state_key,
+                "planning_exposure_key": planning_exposure_key,
                 "planning_key": planning_key,
             },
         )
@@ -309,6 +336,23 @@ class SourceObserver:
             planning_key=planning_key,
             raw_state={"clearinghouseState": state, "openOrders": open_orders, "allMids": mids_raw},
         )
+
+    def _previous_planning_identity(self) -> tuple[str, str] | None:
+        rows = self.store.recent("source_events", 1)
+        if not rows:
+            return None
+        try:
+            event_payload = json.loads(rows[0]["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            return None
+        payload = event_payload.get("payload") if isinstance(event_payload, dict) else None
+        if not isinstance(payload, dict):
+            return None
+        exposure_key = payload.get("planning_exposure_key")
+        planning_key = payload.get("planning_key")
+        if not isinstance(exposure_key, str) or not isinstance(planning_key, str):
+            return None
+        return exposure_key, planning_key
 
     def record_source_event(self, event: SourceEvent) -> bool:
         already_seen = self.store.has_source_event(event.idempotency_key)

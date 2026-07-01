@@ -71,10 +71,13 @@ Source and follower reconciliation snapshots carry observation timestamps. The s
 those timestamps with `HLCT_STALE_SOURCE_MS` and `HLCT_STALE_FOLLOWER_MS` before planning; stale
 snapshots trip safe mode and do not create desired states, follower intents, or execution reports.
 REST source snapshots remain append-only and keep unique observed event keys, but each snapshot also
-stores timestamp-free `state_key` and `planning_key` fingerprints. `state_key` covers positions and
-open orders for audit comparisons; `planning_key` covers the source exposure used by the planner.
-Desired-state IDs and follower cloids use `planning_key`, so repeated identical REST reconciles do
-not create fresh action identities solely because the poll timestamp changed.
+stores timestamp-free `state_key`, `planning_exposure_key`, and `planning_key` fingerprints.
+`state_key` covers positions and open orders for audit comparisons. `planning_exposure_key` covers
+the source exposure used by the planner. `planning_key` is the current exposure epoch: it is reused
+while consecutive REST snapshots report the same exposure, but changes after the source leaves that
+exposure and later returns. Desired-state IDs and follower cloids use `planning_key`, so repeated
+identical REST reconciles do not create fresh action identities solely because the poll timestamp
+changed, while legitimate re-entry cycles still get fresh cloids.
 
 ## SQLite Journals
 

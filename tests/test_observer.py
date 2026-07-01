@@ -95,6 +95,7 @@ def test_reconcile_records_stable_state_keys_for_identical_source_state(store, m
     assert rows[0]["idempotency_key"] != rows[1]["idempotency_key"]
     payloads = [json.loads(row["payload_json"])["payload"] for row in rows]
     assert {payload["state_key"] for payload in payloads} == {first.state_key}
+    assert len({payload["planning_exposure_key"] for payload in payloads}) == 1
     assert {payload["planning_key"] for payload in payloads} == {first.planning_key}
 
 

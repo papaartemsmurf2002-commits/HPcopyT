@@ -173,6 +173,35 @@ def test_shadow_mode_reuses_planning_identity_for_identical_reconciles(base_conf
     assert store.count("follower_intents") == 1
 
 
+def test_reentered_source_exposure_gets_fresh_planning_identity(base_config, store, monkeypatch):
+    counter = {"ticks": 0}
+
+    def increasing_now_ms():
+        counter["ticks"] += 1
+        return now_ms() + counter["ticks"]
+
+    monkeypatch.setattr("hyperliquid_copytrader.observer.now_ms", increasing_now_ms)
+    config = replace(base_config, mode=Mode.PAPER)
+    info = FakeInfoClient()
+    original_positions = list(info.state["assetPositions"])
+    service = CopyTraderService(config, store=store, info_client=info)
+
+    first = service.run_once()
+    info.state["assetPositions"] = []
+    flat = service.run_once()
+    info.state["assetPositions"] = original_positions
+    reentered = service.run_once()
+
+    assert first["reports"][0]["status"] == "filled"
+    assert flat["reports"][0]["status"] == "filled"
+    assert reentered["reports"][0]["status"] == "filled"
+    assert first["intents"][0]["source_event_key"] != reentered["intents"][0]["source_event_key"]
+    assert first["intents"][0]["cloid"] != reentered["intents"][0]["cloid"]
+    assert store.count("source_events") == 3
+    assert store.count("desired_states") == 3
+    assert store.count("follower_intents") == 3
+
+
 def test_shadow_mode_preflight_blocker_stops_before_observation(base_config, store):
     config = replace(
         base_config,
