@@ -62,6 +62,10 @@ Only terminal filled reports update same-cycle projected follower exposure. ACK/
 responses are non-terminal and trip safe mode before any later exchange intent can add risk.
 Partial action responses are classified from returned fill size; if filled size is below requested
 size, the report is left pending and `partial_fill` explains the mismatch.
+The exchange adapter parses action responses from structured Hyperliquid `response.type` and
+`data.statuses` fields: order `resting` remains non-terminal, order `filled` is terminal only when
+fill size evidence is sufficient, per-item errors are rejected, and cancel `success` is terminal
+`canceled`.
 
 The planner does not invent leverage when the source snapshot omits it. Source-reported leverage is
 copied only when it is positive and within both `HLCT_MAX_LEVERAGE` and the exchange metadata max

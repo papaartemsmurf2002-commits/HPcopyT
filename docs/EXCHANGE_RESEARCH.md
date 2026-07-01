@@ -250,6 +250,10 @@ Implementation decisions:
 - Any ambiguous exchange response pauses new risk until REST reconcile proves follower state.
 - Action ACKs are not considered fills. Only terminal fill evidence updates projected exposure;
   open, no-fill, and partial-fill responses leave the cloid pending and pause later risk.
+- Exchange action responses are parsed from structured `response.type` and `data.statuses` fields
+  instead of broad string matching. Documented order `filled` statuses are terminal fills, `resting`
+  statuses are non-terminal ACKs, per-item `error` statuses are rejects, and documented cancel
+  `success` statuses are terminal `canceled` reports.
 - Cancel `MissingOrder` is not automatically fatal if order status/fills prove the order is gone
   and desired state is satisfied; otherwise safe mode.
 - Precision, min-notional, unsupported-symbol, max-leverage, and margin errors are deterministic

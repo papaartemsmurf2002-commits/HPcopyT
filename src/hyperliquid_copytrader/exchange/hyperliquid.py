@@ -153,6 +153,7 @@ class HyperliquidExecutionAdapter:
         status, exchange_status, filled_size = classify_action_response(
             response,
             expected_size=intent.size,
+            action_type="order",
         )
         payload = {"response": response, "expected_size": intent.size}
         if filled_size is not None:
@@ -203,6 +204,7 @@ class HyperliquidExecutionAdapter:
         status, exchange_status, filled_size = classify_action_response(
             response,
             expected_size=size,
+            action_type="order",
         )
         payload = {"response": response, "tif": tif, "expected_size": size}
         if filled_size is not None:
@@ -232,7 +234,7 @@ class HyperliquidExecutionAdapter:
                 exchange_ts_ms=now_ms(),
                 payload={"error": str(exc)},
             )
-        status, exchange_status, _ = classify_action_response(response)
+        status, exchange_status, _ = classify_action_response(response, action_type="cancel")
         return ExecutionReport(
             report_id=deterministic_cloid("cancel-report", cloid, response),
             intent_id="cancel:" + cloid,
@@ -288,9 +290,39 @@ class HyperliquidExecutionAdapter:
 
 
 def classify_action_response(
-    response: Any, *, expected_size: Decimal | None = None
+    response: Any,
+    *,
+    expected_size: Decimal | None = None,
+    action_type: str | None = None,
 ) -> tuple[IntentStatus, str, Decimal | None]:
-    filled_size = _first_filled_size(response)
+    response_type = _action_response_type(response)
+    effective_type = (action_type or response_type or "").lower()
+    statuses = _action_statuses(response)
+
+    if statuses:
+        if _statuses_have_error(statuses):
+            return IntentStatus.REJECTED, "rejected", _total_filled_size(statuses)
+        if effective_type in {"cancel", "cancelbycloid", "cancel_by_cloid"}:
+            if _statuses_have_success(statuses):
+                return IntentStatus.CANCELED, "canceled", None
+            return IntentStatus.ACKED, "ambiguous_cancel_response", None
+
+        filled_size = _total_filled_size(statuses)
+        if filled_size is not None:
+            if expected_size is not None:
+                if filled_size <= 0:
+                    return IntentStatus.ACKED, "no_fill", filled_size
+                if filled_size < expected_size:
+                    return IntentStatus.ACKED, "partial_fill", filled_size
+            return IntentStatus.FILLED, "filled", filled_size
+        if _statuses_have_key(statuses, "resting"):
+            return IntentStatus.ACKED, "resting", None
+        if _statuses_have_success(statuses):
+            return IntentStatus.ACKED, "acked", None
+        if effective_type == "order":
+            return IntentStatus.ACKED, "ambiguous_order_response", None
+
+    filled_size = _total_filled_size(response)
     if (
         expected_size is not None
         and filled_size is not None
@@ -306,6 +338,8 @@ def classify_action_response(
         return IntentStatus.FILLED, "filled", filled_size
     if "canceled" in text or "cancelled" in text:
         return IntentStatus.CANCELED, "canceled", filled_size
+    if effective_type in {"order", "cancel", "cancelbycloid", "cancel_by_cloid"}:
+        return IntentStatus.ACKED, f"ambiguous_{effective_type}_response", filled_size
     return IntentStatus.ACKED, "acked", filled_size
 
 
@@ -325,25 +359,85 @@ def classify_leverage_response(response: Any) -> tuple[IntentStatus, str]:
     return IntentStatus.REJECTED, "ambiguous_leverage_response"
 
 
-def _first_filled_size(value: Any) -> Decimal | None:
+def _action_response_type(value: Any) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    response = value.get("response")
+    if isinstance(response, dict) and response.get("type") is not None:
+        return str(response["type"])
+    return None
+
+
+def _action_statuses(value: Any) -> list[Any]:
+    if not isinstance(value, dict):
+        return []
+    response = value.get("response")
+    if not isinstance(response, dict):
+        return []
+    data = response.get("data")
+    if isinstance(data, dict):
+        statuses = data.get("statuses")
+        if isinstance(statuses, list):
+            return statuses
+        status = data.get("status")
+        if status is not None:
+            return [status]
+    return []
+
+
+def _statuses_have_error(statuses: list[Any]) -> bool:
+    return any(_status_has_key_or_value(status, "error", "rejected") for status in statuses)
+
+
+def _statuses_have_success(statuses: list[Any]) -> bool:
+    return any(_status_has_key_or_value(status, "success") for status in statuses)
+
+
+def _statuses_have_key(statuses: list[Any], key: str) -> bool:
+    lowered_key = key.lower()
+    return any(isinstance(status, dict) and lowered_key in {str(k).lower() for k in status} for status in statuses)
+
+
+def _status_has_key_or_value(value: Any, *needles: str) -> bool:
+    lowered_needles = tuple(needle.lower() for needle in needles)
     if isinstance(value, dict):
+        for key, item in value.items():
+            if any(needle in str(key).lower() for needle in lowered_needles):
+                return True
+            if _status_has_key_or_value(item, *lowered_needles):
+                return True
+        return False
+    if isinstance(value, list):
+        return any(_status_has_key_or_value(item, *lowered_needles) for item in value)
+    return any(needle in str(value).lower() for needle in lowered_needles)
+
+
+def _total_filled_size(value: Any) -> Decimal | None:
+    sizes = _filled_sizes(value)
+    if not sizes:
+        return None
+    return sum(sizes, Decimal("0"))
+
+
+def _filled_sizes(value: Any) -> list[Decimal]:
+    if isinstance(value, dict):
+        sizes: list[Decimal] = []
         if "filled" in value:
             filled = value["filled"]
             if isinstance(filled, dict):
                 for key in ("totalSz", "sz", "size"):
                     if filled.get(key) is not None:
-                        return parse_decimal(filled[key])
-            return None
+                        return [parse_decimal(filled[key])]
+            return []
         for item in value.values():
-            found = _first_filled_size(item)
-            if found is not None:
-                return found
+            sizes.extend(_filled_sizes(item))
+        return sizes
     if isinstance(value, list):
+        sizes = []
         for item in value:
-            found = _first_filled_size(item)
-            if found is not None:
-                return found
-    return None
+            sizes.extend(_filled_sizes(item))
+        return sizes
+    return []
 
 
 def classify_order_status(payload: Any) -> tuple[IntentStatus | None, str]:

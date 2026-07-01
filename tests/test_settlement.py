@@ -58,6 +58,13 @@ def test_classify_order_status_handles_common_terminal_and_open_shapes():
 
 
 def test_classify_action_response_distinguishes_partial_and_full_fills():
+    resting = {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"resting": {"oid": 1}}]}}}
+    assert classify_action_response(resting, expected_size=Decimal("0.01"), action_type="order") == (
+        IntentStatus.ACKED,
+        "resting",
+        None,
+    )
+
     partial = {"response": {"data": {"statuses": [{"filled": {"totalSz": "0.005"}}]}}}
     status, exchange_status, filled = classify_action_response(
         partial,
@@ -78,6 +85,55 @@ def test_classify_action_response_distinguishes_partial_and_full_fills():
     assert status == IntentStatus.ACKED
     assert exchange_status == "no_fill"
     assert filled == Decimal("0")
+
+    order_error = {
+        "status": "ok",
+        "response": {
+            "type": "order",
+            "data": {"statuses": [{"error": "Order must have minimum value of $10."}]},
+        },
+    }
+    assert classify_action_response(order_error, expected_size=Decimal("0.01"), action_type="order") == (
+        IntentStatus.REJECTED,
+        "rejected",
+        None,
+    )
+
+    ambiguous = {"status": "ok", "response": {"type": "default"}}
+    assert classify_action_response(ambiguous, expected_size=Decimal("0.01"), action_type="order") == (
+        IntentStatus.ACKED,
+        "ambiguous_order_response",
+        None,
+    )
+
+
+def test_classify_action_response_handles_documented_cancel_shapes():
+    cancel_success = {
+        "status": "ok",
+        "response": {"type": "cancel", "data": {"statuses": ["success"]}},
+    }
+    assert classify_action_response(cancel_success, action_type="cancel") == (
+        IntentStatus.CANCELED,
+        "canceled",
+        None,
+    )
+
+    cancel_error = {
+        "status": "ok",
+        "response": {
+            "type": "cancel",
+            "data": {
+                "statuses": [
+                    {"error": "Order was never placed, already canceled, or filled."}
+                ]
+            },
+        },
+    }
+    assert classify_action_response(cancel_error, action_type="cancel") == (
+        IntentStatus.REJECTED,
+        "rejected",
+        None,
+    )
 
 
 def test_classify_leverage_response_requires_explicit_update_success():
