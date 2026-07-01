@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .config import OpsConfig, RiskConfig
 from .copy_engine import AssetMeta, MIN_PERP_NOTIONAL_USD
-from .models import FollowerIntent, IntentAction, IntentStatus, Position, SafeModeReason
+from .models import FollowerIntent, IntentAction, IntentStatus, Mode, Position, SafeModeReason
 from .persistence import SQLiteStore
 
 
@@ -29,12 +29,14 @@ class ExecutionGuard:
         store: SQLiteStore,
         asset_meta: dict[str, AssetMeta],
         mids: dict[str, Decimal],
+        mode: Mode | None = None,
     ):
         self.risk = risk
         self.ops = ops
         self.store = store
         self.asset_meta = asset_meta
         self.mids = mids
+        self.mode = mode
         self.allowlist = {symbol.upper() for symbol in risk.allowed_symbols}
 
     def check_cycle(self, intents: list[FollowerIntent]) -> GuardDecision:
@@ -57,7 +59,7 @@ class ExecutionGuard:
                     f"HLCT_MAX_NEW_INTENTS_PER_CYCLE={self.ops.max_new_intents_per_cycle}"
                 ),
             )
-        pending_count = self.store.pending_intent_count()
+        pending_count = self.store.pending_intent_count(self.mode)
         if pending_count > self.ops.max_open_intents:
             return GuardDecision(
                 ok=False,

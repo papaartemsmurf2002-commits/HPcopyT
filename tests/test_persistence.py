@@ -7,6 +7,8 @@ import pytest
 from hyperliquid_copytrader.models import (
     DesiredState,
     ExecutionReport,
+    FollowerIntent,
+    IntentAction,
     IntentStatus,
     Mode,
     Position,
@@ -136,6 +138,45 @@ def test_consecutive_exchange_failure_stats_resets_on_success_and_excludes_local
     stats = store.consecutive_exchange_failure_stats()
     assert stats["consecutive_failures"] == 2
     assert stats["latest_failure_ms"] >= created
+
+
+def test_pending_intents_can_be_scoped_by_mode(store):
+    shadow = FollowerIntent(
+        intent_id="shadow-intent",
+        cloid="0x11111111111111111111111111111111",
+        action=IntentAction.OPEN,
+        coin="BTC",
+        side="buy",
+        size=Decimal("0.01"),
+        price=Decimal("50000"),
+        reduce_only=False,
+        mode=Mode.SHADOW,
+        source_event_key="source-shadow",
+        reason="shadow",
+        created_ms=now_ms(),
+    )
+    testnet = FollowerIntent(
+        intent_id="testnet-intent",
+        cloid="0x22222222222222222222222222222222",
+        action=IntentAction.OPEN,
+        coin="BTC",
+        side="buy",
+        size=Decimal("0.01"),
+        price=Decimal("50000"),
+        reduce_only=False,
+        mode=Mode.TESTNET,
+        source_event_key="source-testnet",
+        reason="testnet",
+        created_ms=now_ms(),
+    )
+    store.append_intent(shadow)
+    store.append_intent(testnet)
+
+    assert store.pending_intent_count() == 2
+    assert store.pending_intent_count(Mode.SHADOW) == 1
+    assert store.pending_intent_count(Mode.TESTNET) == 1
+    assert store.pending_intent_count(Mode.PAPER) == 0
+    assert [row["intent_id"] for row in store.pending_intents(Mode.TESTNET)] == ["testnet-intent"]
 
 
 def test_latest_desired_positions_rebuilds_expected_exchange_baseline(store):

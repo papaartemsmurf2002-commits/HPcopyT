@@ -152,6 +152,34 @@ def test_shadow_mode_observes_and_emits_intents_without_execution(base_config, s
     assert store.count("execution_reports") == 0
 
 
+def test_shadow_pending_intents_do_not_block_later_testnet_run(base_config, store):
+    shadow = CopyTraderService(base_config, store=store, info_client=FakeInfoClient())
+    shadow_result = shadow.run_once()
+    assert shadow_result["intents"]
+    assert store.pending_intent_count(Mode.SHADOW) == 1
+
+    info = FakeInfoClient()
+    info.state["assetPositions"][0]["position"].pop("leverage", None)
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = FakeExecutionAdapter(forced_status=IntentStatus.FILLED)
+    service = CopyTraderService(config, store=store, info_client=info, execution_adapter=adapter)
+    result = service.run_once()
+
+    assert result["intents"]
+    assert result["reports"][0]["status"] == "filled"
+    assert adapter.reports
+    assert store.pending_intent_count(Mode.TESTNET) == 0
+    assert service.safe_mode.reason == SafeModeReason.NONE
+
+
 def test_shadow_mode_reuses_planning_identity_for_identical_reconciles(base_config, store, monkeypatch):
     counter = {"ticks": 0}
 

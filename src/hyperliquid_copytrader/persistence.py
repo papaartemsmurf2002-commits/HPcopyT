@@ -455,14 +455,20 @@ class SQLiteStore:
             break
         return {"consecutive_failures": failures, "latest_failure_ms": latest_failure_ms}
 
-    def pending_intents(self) -> list[dict[str, Any]]:
+    def pending_intents(self, mode: Mode | None = None) -> list[dict[str, Any]]:
         placeholders = ",".join("?" for _ in PENDING_INTENT_STATUSES)
         terminal_placeholders = ",".join("?" for _ in TERMINAL_REPORT_STATUSES)
+        mode_filter = "AND mode = ?" if mode is not None else ""
+        params: list[Any] = [*PENDING_INTENT_STATUSES]
+        if mode is not None:
+            params.append(mode.value)
+        params.extend(TERMINAL_REPORT_STATUSES)
         with self.lock:
             rows = self.conn.execute(
                 f"""
                 SELECT * FROM follower_intents
                 WHERE status IN ({placeholders})
+                  {mode_filter}
                   AND NOT EXISTS (
                     SELECT 1 FROM execution_reports
                     WHERE execution_reports.cloid = follower_intents.cloid
@@ -470,25 +476,31 @@ class SQLiteStore:
                   )
                 ORDER BY seq
                 """,
-                (*PENDING_INTENT_STATUSES, *TERMINAL_REPORT_STATUSES),
+                tuple(params),
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def pending_intent_count(self) -> int:
+    def pending_intent_count(self, mode: Mode | None = None) -> int:
         placeholders = ",".join("?" for _ in PENDING_INTENT_STATUSES)
         terminal_placeholders = ",".join("?" for _ in TERMINAL_REPORT_STATUSES)
+        mode_filter = "AND mode = ?" if mode is not None else ""
+        params: list[Any] = [*PENDING_INTENT_STATUSES]
+        if mode is not None:
+            params.append(mode.value)
+        params.extend(TERMINAL_REPORT_STATUSES)
         with self.lock:
             row = self.conn.execute(
                 f"""
                 SELECT count(*) FROM follower_intents
                 WHERE status IN ({placeholders})
+                  {mode_filter}
                   AND NOT EXISTS (
                     SELECT 1 FROM execution_reports
                     WHERE execution_reports.cloid = follower_intents.cloid
                       AND execution_reports.status IN ({terminal_placeholders})
                   )
                 """,
-                (*PENDING_INTENT_STATUSES, *TERMINAL_REPORT_STATUSES),
+                tuple(params),
             ).fetchone()
         return int(row[0])
 

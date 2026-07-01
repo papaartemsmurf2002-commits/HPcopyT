@@ -114,6 +114,9 @@ reported leverage drift from the desired baseline, unknown cloids, or uncloided 
 `manual_intervention`. A known pending cloid is not accepted by identity alone: when the journal has
 the pending intent details, the exchange open order must also match coin, side, size, price, and
 reduce-only flag.
+Pending-intent restart guards, settlement, resume, manual reconcile, and dashboard counts are scoped
+to the active mode. Shadow-mode intended deltas remain in the append-only journal for diagnosis but
+do not block a later testnet/live run as unresolved exchange orders.
 
 Journal serialization redacts sensitive keys such as private keys, tokens, passwords, seeds, and
 secrets before storage. Config revision IDs are derived from redacted config snapshots, not raw

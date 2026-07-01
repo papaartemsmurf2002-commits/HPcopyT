@@ -160,7 +160,7 @@ class CopyTraderService:
 
     def _run_once_with_lease(self, preflight: PreflightReport) -> dict[str, Any]:
         if self.config.mode in {Mode.TESTNET, Mode.LIVE}:
-            pending = self.store.pending_intents()
+            pending = self.store.pending_intents(self.config.mode)
             if pending:
                 detail = f"{len(pending)} unresolved prior intents require reconcile before new risk"
                 self.safe_mode.trip(SafeModeReason.RESTART_MID_FILL, detail)
@@ -252,6 +252,7 @@ class CopyTraderService:
             store=self.store,
             asset_meta=asset_meta,
             mids=snapshot.mids,
+            mode=self.config.mode,
         )
         cycle_decision = guard.check_cycle(result.intents)
         if not cycle_decision.ok:
@@ -402,7 +403,7 @@ class CopyTraderService:
         if self.config.mode not in {Mode.TESTNET, Mode.LIVE}:
             return True
         expected_positions = self.store.latest_desired_positions(self.config.mode)
-        pending_rows = self.store.pending_intents()
+        pending_rows = self.store.pending_intents(self.config.mode)
         expected_open_cloids = {row["cloid"].lower() for row in pending_rows}
         expected_open_orders = self._expected_open_orders_from_pending(pending_rows)
         if expected_positions is None:
@@ -804,6 +805,7 @@ class CopyTraderService:
             store=self.store,
             asset_meta={},
             mids={},
+            mode=self.config.mode,
         ).kill_switch_path()
         if kill_switch.exists():
             self.safe_mode.trip(
@@ -845,7 +847,7 @@ class CopyTraderService:
         return False
 
     def _check_no_pending_for_clear(self) -> bool:
-        pending_count = self.store.pending_intent_count()
+        pending_count = self.store.pending_intent_count(self.config.mode)
         if pending_count == 0:
             return True
         self.safe_mode.trip(
@@ -883,7 +885,7 @@ class CopyTraderService:
         }
 
     def settle_pending_intents(self, limit: int = 100) -> dict[str, Any]:
-        pending = self.store.pending_intents()[:limit]
+        pending = self.store.pending_intents(self.config.mode)[:limit]
         settled: list[ExecutionReport] = []
         still_open: list[dict[str, Any]] = []
         ambiguous: list[dict[str, Any]] = []
@@ -908,7 +910,7 @@ class CopyTraderService:
                 "still_open": [],
                 "ambiguous": [{"detail": detail}],
                 "errors": [],
-                "pending_after": self.store.pending_intent_count(),
+                "pending_after": self.store.pending_intent_count(self.config.mode),
             }
 
         if not self._acquire_exchange_lease("settle_pending"):
@@ -918,7 +920,7 @@ class CopyTraderService:
                 "still_open": [],
                 "ambiguous": [{"detail": self.safe_mode.detail}],
                 "errors": [],
-                "pending_after": self.store.pending_intent_count(),
+                "pending_after": self.store.pending_intent_count(self.config.mode),
             }
 
         try:
@@ -974,7 +976,7 @@ class CopyTraderService:
                 "still_open": still_open,
                 "ambiguous": ambiguous,
                 "errors": errors,
-                "pending_after": self.store.pending_intent_count(),
+                "pending_after": self.store.pending_intent_count(self.config.mode),
                 "safe_mode": {
                     "enabled": self.safe_mode.enabled,
                     "reason": self.safe_mode.reason.value,
@@ -1121,6 +1123,7 @@ class CopyTraderService:
             store=self.store,
             asset_meta={},
             mids={},
+            mode=self.config.mode,
         ).kill_switch_path()
         lease_diag = self._exchange_lease_diagnostics()
         persistent_rate_stats = self.store.recent_counted_exchange_action_stats(
@@ -1147,7 +1150,7 @@ class CopyTraderService:
             "ops": {
                 "kill_switch_path": str(kill_switch),
                 "kill_switch_active": kill_switch.exists(),
-                "pending_intent_count": self.store.pending_intent_count(),
+                "pending_intent_count": self.store.pending_intent_count(self.config.mode),
                 "max_new_intents_per_cycle": self.config.ops.max_new_intents_per_cycle,
                 "max_open_intents": self.config.ops.max_open_intents,
                 "max_exchange_actions_per_minute": self.config.ops.max_exchange_actions_per_minute,

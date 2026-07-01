@@ -193,6 +193,8 @@ hl-copytrader settle-pending --mode testnet
    Repeated REST source polls should have distinct event keys but stable `planning_key` values when
    the source exposure is unchanged. If the source exits and later re-enters the same exposure,
    `planning_exposure_key` can repeat but `planning_key` should advance to a new epoch.
+   Pending-intent guards are mode-scoped, so shadow journal rows do not count as unresolved
+   exchange orders for testnet/live.
 6. Verify exchange truth directly on Hyperliquid if needed.
 7. Resume only after the blocker is understood and the follower state is intentional. In exchange
    modes, resume is guarded: preflight must pass, no pending intents may remain, the runtime lease
