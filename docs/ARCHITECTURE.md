@@ -31,7 +31,9 @@ exchange-mode gates are checked before testnet or live actions can proceed.
    `SourceEvent` rows. Websocket events pass through duplicate/out-of-order checks before journal
    insert. Unknown websocket channels, unsupported shapes, missing timestamps, explicit source-user
    mismatches, and disconnects trip safe mode before the event is trusted.
-2. REST reconciliation reads `clearinghouseState`, `openOrders`, and `allMids`.
+2. REST reconciliation reads `clearinghouseState`, `openOrders`, and `allMids`. Open-order sides
+   are normalized from Hyperliquid `B`/`A` literals to `buy`/`sell` before comparing against
+   journaled follower intents.
 3. Copy engine converts source positions into follower desired positions using the configured
    multiplier/equity ratio, allowlist, per-symbol notional cap, portfolio gross exposure cap,
    leverage cap, min size, and slippage.

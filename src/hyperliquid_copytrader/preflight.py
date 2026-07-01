@@ -138,6 +138,8 @@ def build_preflight_report(
     if config.mode in {Mode.TESTNET, Mode.LIVE}:
         if not _valid_address(config.exchange.follower_account_address):
             blockers.append("follower account address is required for exchange modes")
+        elif config.exchange.follower_account_address == config.source_wallet:
+            blockers.append("follower account must not be the source wallet")
         if not config.exchange.api_private_key:
             blockers.append("api private key is required for exchange modes")
         elif not _valid_private_key(config.exchange.api_private_key):
@@ -161,8 +163,6 @@ def build_preflight_report(
             blockers.append("live mode requires HLCT_CONFIRM_MAINNET_LIVE=true")
         if config.risk.max_notional_usd <= Decimal("0"):
             blockers.append("live mode requires nonzero max notional cap")
-        if config.exchange.follower_account_address == config.source_wallet:
-            blockers.append("follower account must not be the source wallet")
 
     if config.mode in {Mode.SHADOW, Mode.PAPER} and config.exchange.api_private_key:
         warnings.append("api key is configured but this mode will not send exchange actions")

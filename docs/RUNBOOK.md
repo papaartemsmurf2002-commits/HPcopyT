@@ -154,6 +154,9 @@ Mainnet live requires all of:
 Live remains blocked by default. Any safe-mode transition blocks new risk until manual reconcile
 or operator review clears it.
 
+The source and follower account must be different in every exchange mode, including testnet. This
+prevents accidental self-copy loops during dry runs.
+
 ## GUI
 
 ```powershell

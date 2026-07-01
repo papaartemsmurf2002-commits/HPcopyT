@@ -92,9 +92,8 @@ def parse_open_orders(payload: list[dict[str, Any]] | dict[str, Any], observed_m
         coin = str(order.get("coin", "")).upper()
         if not coin:
             continue
-        side_raw = str(order.get("side") or order.get("dir") or "").lower()
         is_buy = order.get("isBuy")
-        side = "buy" if is_buy is True else "sell" if is_buy is False else side_raw
+        side = _normalize_order_side(order.get("side") or order.get("dir"), is_buy)
         orders.append(
             OpenOrder(
                 coin=coin,
@@ -108,6 +107,19 @@ def parse_open_orders(payload: list[dict[str, Any]] | dict[str, Any], observed_m
             )
         )
     return orders
+
+
+def _normalize_order_side(side_raw: Any, is_buy: Any = None) -> str:
+    if is_buy is True:
+        return "buy"
+    if is_buy is False:
+        return "sell"
+    side = str(side_raw or "").strip().lower()
+    if side in {"b", "bid", "buy"} or "long" in side:
+        return "buy"
+    if side in {"a", "ask", "sell"} or "short" in side:
+        return "sell"
+    return side
 
 
 def normalize_ws_message(source_wallet: str, message: dict[str, Any]) -> SourceEvent:

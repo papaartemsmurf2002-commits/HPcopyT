@@ -86,6 +86,21 @@ def test_exchange_credentials_must_be_well_formed(base_config):
     assert any("vault address" in blocker for blocker in report.blockers)
 
 
+def test_exchange_modes_reject_follower_equal_to_source(base_config):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address=base_config.source_wallet,
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert "follower account must not be the source wallet" in report.blockers
+
+
 def test_gui_port_must_be_valid(base_config):
     config = replace(base_config, port=70000)
     report = build_preflight_report(config)

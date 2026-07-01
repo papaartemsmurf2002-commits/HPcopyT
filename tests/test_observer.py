@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 
 import pytest
 
@@ -9,6 +10,7 @@ from hyperliquid_copytrader.observer import (
     SourceObserver,
     SourceWebsocketMessageError,
     normalize_ws_message,
+    parse_open_orders,
 )
 from hyperliquid_copytrader.safety import ConsistencyShield, SafeModeController
 
@@ -58,6 +60,23 @@ def test_normalize_ws_message_uses_channel_and_timestamp():
     assert event.event_type == SourceEventType.FILL
     assert event.exchange_ts_ms == 1234
     assert event.idempotency_key.startswith("0x")
+
+
+def test_parse_open_orders_normalizes_hyperliquid_side_literals():
+    orders = parse_open_orders(
+        [
+            {"coin": "BTC", "side": "B", "sz": "0.01", "limitPx": "50000", "cloid": "0xabc"},
+            {"coin": "ETH", "side": "A", "sz": "0.2", "limitPx": "3000", "cloid": "0xdef"},
+            {"coin": "SOL", "isBuy": True, "sz": "1", "px": "150", "reduceOnly": True},
+        ],
+        observed_ms=1234,
+    )
+    assert [(order.coin, order.side, order.size, order.price) for order in orders] == [
+        ("BTC", "buy", Decimal("0.01"), Decimal("50000")),
+        ("ETH", "sell", Decimal("0.2"), Decimal("3000")),
+        ("SOL", "buy", Decimal("1"), Decimal("150")),
+    ]
+    assert orders[2].reduce_only is True
 
 
 def test_normalize_ws_message_accepts_matching_explicit_user():

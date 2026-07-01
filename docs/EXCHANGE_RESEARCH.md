@@ -76,6 +76,8 @@ Required request types:
 - `allMids`: mid prices for slippage and notional estimates.
 - `clearinghouseState`: source and follower perp account summary, open positions, margin summary.
 - `openOrders` or `frontendOpenOrders`: open orders for source/follower reconciliation.
+- Open-order side values can appear as SDK `B`/`A` literals; normalize `B` to `buy` and `A` to
+  `sell` before comparing exchange truth with journaled intent details.
 - `userFills` or `userFillsByTime`: fill backfill after websocket gaps and on startup.
 - `orderStatus`: lookup by oid or cloid after placing/canceling.
 - `userRateLimit`: preflight and diagnostics.
