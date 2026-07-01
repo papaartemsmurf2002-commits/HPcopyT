@@ -161,7 +161,10 @@ real trading account before any order path runs. The `clearinghouseState` respon
 action target. Empty account-state objects are treated as a likely API-wallet-address or
 wrong-account query and block exchange modes. `agent` and `missing` roles block outright. `vault`
 and `subAccount` roles require `HLCT_VAULT_ADDRESS` to be set to the follower account, while a
-normal `user` role blocks if a vault address is configured.
+normal `user` role blocks if a vault address is configured. It also checks `userAbstraction` and
+`userDexAbstraction`: unified account, portfolio margin, enabled DEX abstraction, unknown response
+shapes, and query failures block exchange modes because this copytrader's risk math is based on
+standard perp account semantics.
 After those read-only checks pass, exchange-mode preflight runs a signed SDK `noop` auth probe
 unless a recent successful `auth_probe_ok` report exists within `HLCT_AUTH_PROBE_INTERVAL_MS`.
 The probe is lease-protected, timeout-checked, and journaled as an execution report. It proves the

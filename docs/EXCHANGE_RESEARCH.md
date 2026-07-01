@@ -100,9 +100,10 @@ Account-state decision:
 
 - `clearinghouseState` is the state snapshot for perp positions and margin.
 - Under unified account or portfolio margin, the docs say spot balances are the source of truth
-  for trading account balance across spot and perps. This first repo handles perp copying and
-  records this limitation; unified/portfolio margin should force preflight warning or safe mode
-  unless explicitly allowed later.
+  for trading account balance across spot and perps and that individual perp dex user states are
+  not meaningful. This repo handles perp-only copying from `clearinghouseState`, so exchange-mode
+  preflight must block `userAbstraction` values other than standard-style `disabled` or `default`
+  until spot-aware equity and liquidation-risk accounting is implemented.
 - Always query the master/subaccount/vault address for state. API wallets sign actions but are
   not the account address for state queries.
 - If a vault/subaccount action address is configured, use the same address for follower
@@ -119,6 +120,11 @@ Account-state decision:
   require `HLCT_VAULT_ADDRESS` to be configured to the same follower address because signed
   exchange actions for those accounts must carry `vaultAddress`. `User` blocks if a vault address
   is configured.
+- Runtime account preflight queries `userAbstraction` and `userDexAbstraction`. It allows only
+  `disabled`/`default` account abstraction and false/disabled DEX abstraction. It blocks
+  `unifiedAccount`, `portfolioMargin`, `dexAbstraction`, enabled DEX abstraction, unrecognized
+  response shapes, and query failures. This implements the official account-abstraction warning
+  as a fail-closed gate rather than a runtime risk disclaimer.
 - Signed `noop` auth probe success is cached by journaled `auth_probe_ok` execution reports for
   `HLCT_AUTH_PROBE_INTERVAL_MS`; stale or failed probes block exchange-mode preflight.
 

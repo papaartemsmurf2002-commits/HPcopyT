@@ -113,6 +113,8 @@ class HyperliquidExecutionAdapter:
             open_orders = self.info.open_orders(self.account)
             rate_limit = self._user_rate_limit()
             role = self._user_role()
+            abstraction = self._user_abstraction()
+            dex_abstraction = self._user_dex_abstraction()
         except Exception as exc:
             blockers.append(f"Hyperliquid account query failed: {exc}")
             return blockers
@@ -121,6 +123,8 @@ class HyperliquidExecutionAdapter:
             blockers.append("Hyperliquid open-orders query returned non-list response")
         blockers.extend(_validate_user_rate_limit(rate_limit))
         blockers.extend(_validate_account_role(role, self.config.exchange.vault_address))
+        blockers.extend(_validate_user_abstraction(abstraction))
+        blockers.extend(_validate_user_dex_abstraction(dex_abstraction))
         if self.config.mode.value == "live" and self.base_url != MAINNET_REST:
             blockers.append("live mode must use mainnet REST URL")
         return blockers
@@ -142,6 +146,24 @@ class HyperliquidExecutionAdapter:
         if callable(post):
             return post("/info", {"type": "userRateLimit", "user": self.account})
         raise RuntimeError("Hyperliquid SDK Info client does not expose userRateLimit")
+
+    def _user_abstraction(self) -> Any:
+        user_abstraction = getattr(self.info, "query_user_abstraction_state", None)
+        if callable(user_abstraction):
+            return user_abstraction(self.account)
+        post = getattr(self.info, "post", None)
+        if callable(post):
+            return post("/info", {"type": "userAbstraction", "user": self.account})
+        raise RuntimeError("Hyperliquid SDK Info client does not expose userAbstraction")
+
+    def _user_dex_abstraction(self) -> Any:
+        user_dex_abstraction = getattr(self.info, "query_user_dex_abstraction_state", None)
+        if callable(user_dex_abstraction):
+            return user_dex_abstraction(self.account)
+        post = getattr(self.info, "post", None)
+        if callable(post):
+            return post("/info", {"type": "userDexAbstraction", "user": self.account})
+        raise RuntimeError("Hyperliquid SDK Info client does not expose userDexAbstraction")
 
     def auth_probe(self, *, intent_id: str, cloid: str) -> ExecutionReport:
         observed = now_ms()
@@ -503,6 +525,64 @@ def _account_role(value: Any) -> str | None:
     else:
         return None
     return raw_role.strip().replace("_", "").replace("-", "").lower()
+
+
+def _validate_user_abstraction(value: Any) -> list[str]:
+    mode = _account_abstraction_mode(value)
+    if mode is None:
+        return [f"Hyperliquid userAbstraction returned unrecognized response: {value}"]
+    if mode in {"disabled", "default"}:
+        return []
+    if mode in {"unifiedaccount", "portfoliomargin", "dexabstraction"}:
+        return [
+            "Hyperliquid account abstraction mode "
+            f"{mode} is unsupported; use a standard account with separate perp balance"
+        ]
+    return [f"Hyperliquid account abstraction mode {mode!r} is unsupported by this copytrader"]
+
+
+def _validate_user_dex_abstraction(value: Any) -> list[str]:
+    mode = _account_abstraction_mode(value)
+    if mode is None:
+        return [f"Hyperliquid userDexAbstraction returned unrecognized response: {value}"]
+    if mode in {"false", "disabled", "default"}:
+        return []
+    if mode in {"true", "enabled", "dexabstraction"}:
+        return [
+            "Hyperliquid DEX abstraction is enabled; this copytrader requires standard "
+            "perp account semantics"
+        ]
+    return [f"Hyperliquid DEX abstraction state {mode!r} is unsupported by this copytrader"]
+
+
+def _account_abstraction_mode(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, str):
+        raw_mode = value
+    elif isinstance(value, dict):
+        raw_mode = None
+        keys = (
+            "userAbstraction",
+            "userDexAbstraction",
+            "accountAbstraction",
+            "abstraction",
+            "mode",
+            "state",
+            "type",
+            "enabled",
+            "isEnabled",
+            "value",
+        )
+        for key in keys:
+            if value.get(key) is not None:
+                raw_mode = str(value[key])
+                break
+        if raw_mode is None:
+            return None
+    else:
+        return None
+    return raw_mode.strip().replace("_", "").replace("-", "").lower()
 
 
 def classify_leverage_response(response: Any) -> tuple[IntentStatus, str]:

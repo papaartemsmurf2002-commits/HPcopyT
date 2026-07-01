@@ -15,7 +15,9 @@ Known limitations:
   multiple symbols to fit a breached aggregate cap.
 - Exchange modes intentionally pause if the follower account already has unjournaled exposure or
   open orders. Bootstrap live/testnet accounts from a clean state or reconcile and review manually.
-- Unified account and portfolio margin balance semantics require extra production review.
+- Unified account, portfolio margin, and DEX abstraction are blocked in exchange preflight. They
+  require spot-aware equity, borrow/lend, and liquidation-risk accounting before support can be
+  added.
 - Dynamic source/follower equity-ratio sizing is not implemented for exchange modes. Setting
   `HLCT_EQUITY_RATIO` blocks testnet/live preflight instead of silently using an ambiguous scale.
 - The first implementation focuses on perpetuals, not spot copying.
@@ -47,5 +49,5 @@ Next hardening prompt:
 Continue hardening `hyperliquid-copytrader` for production by implementing latency tuning,
 multi-source and multi-follower account support, deployment manifests, structured monitoring,
 alerting, a canary process, exchange-key rotation, GUI authentication, secrets management,
-source/follower equity-ratio accounting for unified and portfolio margin, and a production
-security review.
+source/follower equity-ratio accounting for unified, portfolio margin, and DEX abstraction modes,
+and a production security review.

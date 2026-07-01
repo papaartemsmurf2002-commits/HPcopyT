@@ -6,7 +6,8 @@ best-effort follower intents.
 
 It never claims perfect copying. It fails closed on stale data, unsupported symbols,
 ambiguous exchange responses, manual exchange-side intervention, rate limits, precision
-errors, margin errors, portfolio exposure cap breaches, and missing preflight requirements.
+errors, margin errors, unsupported account abstraction modes, portfolio exposure cap breaches,
+and missing preflight requirements.
 
 ## Modes
 

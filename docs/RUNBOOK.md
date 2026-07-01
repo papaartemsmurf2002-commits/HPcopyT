@@ -76,12 +76,15 @@ the follower main account, preflight warns because an approved API wallet is saf
 bot with the main wallet private key.
 
 In testnet/live, account preflight also queries Hyperliquid `/info` for follower
-`clearinghouseState`, `openOrders`, `userRateLimit`, and `userRole`. The follower address must
-return a non-empty account-state object with an `assetPositions` list and positive margin account
-value. An empty state usually means `HLCT_FOLLOWER_ACCOUNT_ADDRESS` is an API wallet address or
-otherwise not the real master/subaccount/vault trading account. `agent` and `missing` roles block.
-`vault` and `subAccount` roles require `HLCT_VAULT_ADDRESS` to be set to the same address as the
-follower account; a normal `user` role blocks if a vault address is configured.
+`clearinghouseState`, `openOrders`, `userRateLimit`, `userRole`, `userAbstraction`, and
+`userDexAbstraction`. The follower address must return a non-empty account-state object with an
+`assetPositions` list and positive margin account value. An empty state usually means
+`HLCT_FOLLOWER_ACCOUNT_ADDRESS` is an API wallet address or otherwise not the real
+master/subaccount/vault trading account. `agent` and `missing` roles block. `vault` and
+`subAccount` roles require `HLCT_VAULT_ADDRESS` to be set to the same address as the follower
+account; a normal `user` role blocks if a vault address is configured. Unified account, portfolio
+margin, enabled DEX abstraction, and unknown abstraction responses block exchange modes because
+this system does not yet compute spot-aware account equity or liquidation risk.
 
 After read-only account checks pass in testnet/live, preflight sends a signed Hyperliquid `noop`
 through the SDK unless a recent successful `auth_probe_ok` execution report exists within
@@ -145,6 +148,7 @@ Required:
 - valid `HLCT_API_PRIVATE_KEY`
 - follower `/info` state with positive margin account value
 - follower `userRole` compatible with `HLCT_VAULT_ADDRESS`
+- follower account abstraction mode `disabled` or `default`, and DEX abstraction disabled
 - successful signed no-op auth probe, or a recent journaled success inside the cooldown
 - nonzero risk caps
 - gross exposure cap large enough for the smoke order and intended portfolio
@@ -176,6 +180,7 @@ Mainnet live requires all of:
 - source and follower accounts are different
 - API signer is not the source wallet and is not the configured vault/subaccount action address
 - if `HLCT_VAULT_ADDRESS` is configured, it matches the follower account used for reconciliation
+- follower account abstraction mode `disabled` or `default`, and DEX abstraction disabled
 - account preflight passes
 
 Live remains blocked by default. Any safe-mode transition blocks new risk until manual reconcile

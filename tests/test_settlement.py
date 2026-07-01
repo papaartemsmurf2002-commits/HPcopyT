@@ -62,6 +62,8 @@ class AccountPreflightInfo:
         open_orders: Any | None = None,
         rate_limit: Any | None = None,
         role: Any | None = None,
+        abstraction: Any | None = None,
+        dex_abstraction: Any | None = None,
     ):
         self.state = (
             {
@@ -80,6 +82,8 @@ class AccountPreflightInfo:
             else rate_limit
         )
         self.role = {"role": "user"} if role is None else role
+        self.abstraction = "disabled" if abstraction is None else abstraction
+        self.dex_abstraction = False if dex_abstraction is None else dex_abstraction
         self.calls: list[tuple[str, str]] = []
 
     def user_state(self, address: str):
@@ -97,6 +101,27 @@ class AccountPreflightInfo:
     def user_role(self, address: str):
         self.calls.append(("user_role", address))
         return self.role
+
+    def query_user_abstraction_state(self, address: str):
+        self.calls.append(("query_user_abstraction_state", address))
+        return self.abstraction
+
+    def query_user_dex_abstraction_state(self, address: str):
+        self.calls.append(("query_user_dex_abstraction_state", address))
+        return self.dex_abstraction
+
+
+class PostFallbackAccountPreflightInfo(AccountPreflightInfo):
+    query_user_abstraction_state = None
+    query_user_dex_abstraction_state = None
+
+    def post(self, url_path: str, payload: dict[str, Any]):
+        self.calls.append(("post:" + payload["type"], payload["user"]))
+        if payload["type"] == "userAbstraction":
+            return self.abstraction
+        if payload["type"] == "userDexAbstraction":
+            return self.dex_abstraction
+        raise AssertionError(f"unexpected post payload {payload}")
 
 
 def pending_intent(cloid: str = "0x11111111111111111111111111111111") -> FollowerIntent:
@@ -179,6 +204,8 @@ def test_real_adapter_account_preflight_requires_usable_account_state(base_confi
         ("open_orders", "0xf000000000000000000000000000000000000000"),
         ("user_rate_limit", "0xf000000000000000000000000000000000000000"),
         ("user_role", "0xf000000000000000000000000000000000000000"),
+        ("query_user_abstraction_state", "0xf000000000000000000000000000000000000000"),
+        ("query_user_dex_abstraction_state", "0xf000000000000000000000000000000000000000"),
     ]
 
 
@@ -224,6 +251,48 @@ def test_real_adapter_account_preflight_rejects_agent_or_missing_roles(base_conf
     missing = AccountPreflightInfo(role={"role": "missing"})
     blockers = make_account_preflight_adapter(base_config, missing).account_preflight()
     assert "Hyperliquid userRole is missing; verify follower account address" in blockers
+
+
+def test_real_adapter_account_preflight_rejects_unsupported_account_abstraction(base_config):
+    for mode in ("unifiedAccount", "portfolioMargin", "dexAbstraction"):
+        blockers = make_account_preflight_adapter(
+            base_config,
+            AccountPreflightInfo(abstraction=mode),
+        ).account_preflight()
+        assert any("account abstraction mode" in blocker for blocker in blockers)
+        assert any("unsupported" in blocker for blocker in blockers)
+
+    blockers = make_account_preflight_adapter(
+        base_config,
+        AccountPreflightInfo(abstraction={"unexpected": "shape"}),
+    ).account_preflight()
+    assert any("userAbstraction returned unrecognized response" in blocker for blocker in blockers)
+
+
+def test_real_adapter_account_preflight_rejects_dex_abstraction_state(base_config):
+    blockers = make_account_preflight_adapter(
+        base_config,
+        AccountPreflightInfo(dex_abstraction=True),
+    ).account_preflight()
+    assert any("DEX abstraction is enabled" in blocker for blocker in blockers)
+
+    blockers = make_account_preflight_adapter(
+        base_config,
+        AccountPreflightInfo(dex_abstraction={"unexpected": "shape"}),
+    ).account_preflight()
+    assert any("userDexAbstraction returned unrecognized response" in blocker for blocker in blockers)
+
+
+def test_real_adapter_account_preflight_uses_post_fallback_for_abstraction_queries(base_config):
+    info = PostFallbackAccountPreflightInfo(
+        abstraction={"type": "default"},
+        dex_abstraction={"enabled": False},
+    )
+    adapter = make_account_preflight_adapter(base_config, info)
+
+    assert adapter.account_preflight() == []
+    assert ("post:userAbstraction", "0xf000000000000000000000000000000000000000") in info.calls
+    assert ("post:userDexAbstraction", "0xf000000000000000000000000000000000000000") in info.calls
 
 
 def test_real_adapter_account_preflight_requires_vault_address_for_vault_or_subaccount_roles(
