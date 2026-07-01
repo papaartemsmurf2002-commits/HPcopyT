@@ -20,7 +20,7 @@ CONFIG_SCHEMA: dict[str, Any] = {
     "source_wallet": "42-character hex account address to observe",
     "allowed_symbols": "comma-separated symbols that may be copied",
     "fixed_multiplier": "Decimal multiplier applied to source exposure",
-    "equity_ratio": "optional Decimal ratio using follower/source equity",
+    "equity_ratio": "offline/paper explicit scale override; blocked in exchange modes",
     "max_notional_usd": "nonzero Decimal cap required for testnet/live",
     "max_gross_exposure_usd": "nonzero Decimal cap across all projected follower positions",
     "max_leverage": "integer leverage cap required for testnet/live",

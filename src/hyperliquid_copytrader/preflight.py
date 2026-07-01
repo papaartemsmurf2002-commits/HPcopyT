@@ -168,7 +168,16 @@ def build_preflight_report(
         warnings.append("api key is configured but this mode will not send exchange actions")
 
     if config.risk.equity_ratio is not None:
-        warnings.append("equity-ratio sizing requires fresh source and follower equity snapshots")
+        if config.mode in {Mode.TESTNET, Mode.LIVE}:
+            blockers.append(
+                "HLCT_EQUITY_RATIO is disabled for exchange modes until fresh source/follower "
+                "equity snapshot sizing is implemented; use HLCT_FIXED_MULTIPLIER"
+            )
+        else:
+            warnings.append(
+                "HLCT_EQUITY_RATIO is treated as an explicit offline scale override; "
+                "dynamic source/follower equity sizing is not implemented"
+            )
 
     if client is not None and config.mode in {Mode.TESTNET, Mode.LIVE}:
         try:

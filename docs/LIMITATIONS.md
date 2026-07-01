@@ -16,6 +16,8 @@ Known limitations:
 - Exchange modes intentionally pause if the follower account already has unjournaled exposure or
   open orders. Bootstrap live/testnet accounts from a clean state or reconcile and review manually.
 - Unified account and portfolio margin balance semantics require extra production review.
+- Dynamic source/follower equity-ratio sizing is not implemented for exchange modes. Setting
+  `HLCT_EQUITY_RATIO` blocks testnet/live preflight instead of silently using an ambiguous scale.
 - The first implementation focuses on perpetuals, not spot copying.
 - Testnet behavior and liquidity can differ from mainnet.
 - The GUI has same-origin and optional token protection, but it is still intended for localhost

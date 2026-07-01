@@ -141,6 +141,35 @@ def test_preflight_warns_when_gross_cap_is_below_symbol_cap(base_config):
     assert any("gross exposure" in warning for warning in report.warnings)
 
 
+def test_equity_ratio_is_warning_only_for_shadow_and_paper(base_config):
+    config = replace(base_config, risk=replace(base_config.risk, equity_ratio=Decimal("0.5")))
+    report = build_preflight_report(config)
+    assert report.passed
+    assert any("offline scale override" in warning for warning in report.warnings)
+
+    paper = replace(config, mode=Mode.PAPER)
+    report = build_preflight_report(paper)
+    assert report.passed
+    assert any("offline scale override" in warning for warning in report.warnings)
+
+
+def test_exchange_modes_block_equity_ratio_until_dynamic_equity_snapshots_exist(base_config):
+    risk = replace(base_config.risk, equity_ratio=Decimal("0.5"))
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        risk=risk,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any("HLCT_EQUITY_RATIO is disabled" in blocker for blocker in report.blockers)
+
+
 def test_load_config_records_malformed_env_values_as_preflight_blockers(monkeypatch):
     monkeypatch.setenv("HLCT_MODE", "not-a-mode")
     monkeypatch.setenv("HLCT_MAX_NOTIONAL_USD", "not-a-decimal")

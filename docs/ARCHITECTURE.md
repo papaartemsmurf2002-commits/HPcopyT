@@ -35,7 +35,7 @@ exchange-mode gates are checked before testnet or live actions can proceed.
    are normalized from Hyperliquid `B`/`A` literals to `buy`/`sell` before comparing against
    journaled follower intents.
 3. Copy engine converts source positions into follower desired positions using the configured
-   multiplier/equity ratio, allowlist, per-symbol notional cap, portfolio gross exposure cap,
+   multiplier/offline equity-ratio override, allowlist, per-symbol notional cap, portfolio gross exposure cap,
    leverage cap, min size, and slippage.
 4. Plans with blockers, including missing metadata or missing mid prices needed for follower
    deltas, do not become the latest desired-state baseline.
@@ -70,6 +70,10 @@ fill size evidence is sufficient, per-item errors are rejected, and cancel `succ
 The planner does not invent leverage when the source snapshot omits it. Source-reported leverage is
 copied only when it is positive and within both `HLCT_MAX_LEVERAGE` and the exchange metadata max
 for the symbol.
+
+`HLCT_EQUITY_RATIO` is intentionally blocked in testnet/live until dynamic source/follower equity
+snapshots are implemented. In shadow/paper it is treated only as an explicit offline scale override.
+Exchange modes use `HLCT_FIXED_MULTIPLIER` so sizing semantics are unambiguous.
 
 Source and follower reconciliation snapshots carry observation timestamps. The service compares
 those timestamps with `HLCT_STALE_SOURCE_MS` and `HLCT_STALE_FOLLOWER_MS` before planning; stale

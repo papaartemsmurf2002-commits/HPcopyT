@@ -21,7 +21,9 @@ env value stops the run before source observation, desired-state creation, or ex
 - `HLCT_DB_PATH`: SQLite journal path.
 - `HLCT_ALLOWED_SYMBOLS`: comma-separated copy allowlist.
 - `HLCT_FIXED_MULTIPLIER`: source exposure multiplier.
-- `HLCT_EQUITY_RATIO`: optional equity-ratio sizing override.
+- `HLCT_EQUITY_RATIO`: offline/paper explicit scale override. Testnet/live block this setting
+  until dynamic source/follower equity snapshot sizing is implemented; use `HLCT_FIXED_MULTIPLIER`
+  for exchange modes.
 - `HLCT_MAX_NOTIONAL_USD`: nonzero per-symbol/order risk cap.
 - `HLCT_MAX_GROSS_EXPOSURE_USD`: nonzero portfolio gross exposure cap across projected positions.
 - `HLCT_MAX_LEVERAGE`: maximum copied source-reported leverage. If the source snapshot omits
