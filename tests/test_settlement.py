@@ -13,6 +13,7 @@ from hyperliquid_copytrader.exchange.hyperliquid import (
     classify_auth_probe_response,
     classify_leverage_response,
     classify_order_status,
+    classify_schedule_cancel_response,
 )
 from hyperliquid_copytrader.models import (
     DesiredState,
@@ -80,6 +81,10 @@ class DeadlineRecordingExchange:
             "status": "ok",
             "response": {"type": "updateLeverage", "data": {"status": "success"}},
         }
+
+    def schedule_cancel(self, scheduled_time_ms):
+        self.calls.append(("schedule_cancel", self.expires_after, scheduled_time_ms))
+        return {"status": "ok", "response": {"type": "default"}}
 
 
 class AccountPreflightInfo:
@@ -274,18 +279,31 @@ def test_real_adapter_sets_and_restores_expires_after_for_signed_actions(base_co
         ),
         adapter.cancel_by_cloid("BTC", "0x" + "4" * 32),
         adapter.update_leverage("BTC", 2),
+        adapter.schedule_cancel(
+            scheduled_time_ms=before + 30_000,
+            intent_id="dead-man-schedule:testnet:account",
+            cloid="0x" + "6" * 32,
+        ),
+        adapter.schedule_cancel(
+            scheduled_time_ms=None,
+            intent_id="dead-man-clear:testnet:account",
+            cloid="0x" + "7" * 32,
+        ),
     ]
     after = now_ms()
 
     assert exchange.expires_after is None
-    assert [name for name, _ in exchange.calls] == [
+    assert [call[0] for call in exchange.calls] == [
         "noop",
         "order",
         "order",
         "cancel_by_cloid",
         "update_leverage",
+        "schedule_cancel",
+        "schedule_cancel",
     ]
-    for (_, deadline), report in zip(exchange.calls, reports):
+    for call, report in zip(exchange.calls, reports):
+        deadline = call[1]
         assert before + 2_000 <= deadline <= after + 2_000
         assert report.payload["expires_after_ms"] == deadline
         assert report.payload["expires_after_window_ms"] == 2_000
@@ -533,6 +551,25 @@ def test_classify_auth_probe_response_requires_ok_without_error():
     assert classify_auth_probe_response({"status": "wat"}) == (
         IntentStatus.REJECTED,
         "ambiguous_auth_probe_response",
+    )
+
+
+def test_classify_schedule_cancel_response_requires_ok_without_error():
+    assert classify_schedule_cancel_response({"status": "ok"}, 12345) == (
+        IntentStatus.ACKED,
+        "dead_man_scheduled",
+    )
+    assert classify_schedule_cancel_response({"status": "ok"}, None) == (
+        IntentStatus.ACKED,
+        "dead_man_cleared",
+    )
+    assert classify_schedule_cancel_response({"status": "ok", "response": {"error": "bad"}}, 12345) == (
+        IntentStatus.REJECTED,
+        "rejected",
+    )
+    assert classify_schedule_cancel_response({"status": "wat"}, 12345) == (
+        IntentStatus.REJECTED,
+        "ambiguous_dead_man_response",
     )
 
 

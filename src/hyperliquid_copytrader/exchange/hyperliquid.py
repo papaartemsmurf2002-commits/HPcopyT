@@ -48,6 +48,11 @@ class ExecutionAdapter(Protocol):
     def cancel_by_cloid(self, coin: str, cloid: str) -> ExecutionReport:
         ...
 
+    def schedule_cancel(
+        self, *, scheduled_time_ms: int | None, intent_id: str, cloid: str
+    ) -> ExecutionReport:
+        ...
+
     def order_status(self, cloid_or_oid: str | int) -> dict[str, Any]:
         ...
 
@@ -367,6 +372,48 @@ class HyperliquidExecutionAdapter:
             payload={"response": response, **self._expires_after_payload(expires_after_ms)},
         )
 
+    def schedule_cancel(
+        self, *, scheduled_time_ms: int | None, intent_id: str, cloid: str
+    ) -> ExecutionReport:
+        validate_cloid(cloid)
+        observed = now_ms()
+        expires_after_ms: int | None = None
+        try:
+            with self._signed_action_deadline() as expires_after_ms:
+                response = self.exchange.schedule_cancel(scheduled_time_ms)
+        except Exception as exc:
+            payload: dict[str, Any] = {
+                "scheduled_time_ms": scheduled_time_ms,
+                "error": str(exc),
+            }
+            if expires_after_ms is not None:
+                payload.update(self._expires_after_payload(expires_after_ms))
+            return ExecutionReport(
+                report_id=deterministic_cloid(
+                    "dead-man-report", intent_id, cloid, "exception", str(exc), observed
+                ),
+                intent_id=intent_id,
+                cloid=cloid,
+                status=IntentStatus.REJECTED,
+                exchange_status="exception",
+                exchange_ts_ms=observed,
+                payload=payload,
+            )
+        status, exchange_status = classify_schedule_cancel_response(response, scheduled_time_ms)
+        return ExecutionReport(
+            report_id=deterministic_cloid("dead-man-report", intent_id, cloid, response, observed),
+            intent_id=intent_id,
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=observed,
+            payload={
+                "scheduled_time_ms": scheduled_time_ms,
+                "response": response,
+                **self._expires_after_payload(expires_after_ms),
+            },
+        )
+
     def order_status(self, cloid_or_oid: str | int) -> dict[str, Any]:
         if isinstance(cloid_or_oid, int):
             return self.info.query_order_by_oid(self.account, cloid_or_oid)
@@ -504,6 +551,20 @@ def classify_auth_probe_response(response: Any) -> tuple[IntentStatus, str]:
     if text.strip() == "ok" or "'status': 'ok'" in text or '"status": "ok"' in text:
         return IntentStatus.ACKED, "auth_probe_ok"
     return IntentStatus.REJECTED, "ambiguous_auth_probe_response"
+
+
+def classify_schedule_cancel_response(
+    response: Any, scheduled_time_ms: int | None
+) -> tuple[IntentStatus, str]:
+    if _status_has_key_or_value(response, "error", "rejected"):
+        return IntentStatus.REJECTED, "rejected"
+    exchange_status = "dead_man_cleared" if scheduled_time_ms is None else "dead_man_scheduled"
+    if isinstance(response, dict) and str(response.get("status", "")).lower() == "ok":
+        return IntentStatus.ACKED, exchange_status
+    text = str(response).lower()
+    if text.strip() == "ok" or "'status': 'ok'" in text or '"status": "ok"' in text:
+        return IntentStatus.ACKED, exchange_status
+    return IntentStatus.REJECTED, "ambiguous_dead_man_response"
 
 
 def _validate_account_state(state: Any) -> list[str]:
@@ -801,6 +862,9 @@ class FakeExecutionAdapter:
     forced_status: IntentStatus | None = None
     auth_probe_status: IntentStatus | None = None
     auth_probe_reports: list[ExecutionReport] = field(default_factory=list)
+    schedule_cancel_status: IntentStatus | None = None
+    schedule_cancel_reports: list[ExecutionReport] = field(default_factory=list)
+    scheduled_cancel_times: list[int | None] = field(default_factory=list)
     delay_s: float = 0.0
     auth_probe_delay_s: float = 0.0
 
@@ -845,6 +909,33 @@ class FakeExecutionAdapter:
         self.reports.append(report)
         if intent.status != IntentStatus.SKIPPED and status != IntentStatus.REJECTED:
             self.status_by_cloid[intent.cloid] = {"status": "open", "order": {"cloid": intent.cloid}}
+        return report
+
+    def schedule_cancel(
+        self, *, scheduled_time_ms: int | None, intent_id: str, cloid: str
+    ) -> ExecutionReport:
+        status = self.schedule_cancel_status or IntentStatus.ACKED
+        exchange_status = (
+            "dead_man_cleared"
+            if status == IntentStatus.ACKED and scheduled_time_ms is None
+            else "dead_man_scheduled"
+            if status == IntentStatus.ACKED
+            else status.value
+        )
+        payload: dict[str, Any] = {"scheduled_time_ms": scheduled_time_ms}
+        if status == IntentStatus.REJECTED:
+            payload["error"] = "dead-man schedule rejected"
+        report = ExecutionReport(
+            report_id=deterministic_cloid("fake-dead-man", intent_id, cloid, len(self.schedule_cancel_reports)),
+            intent_id=intent_id,
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=now_ms(),
+            payload=payload,
+        )
+        self.scheduled_cancel_times.append(scheduled_time_ms)
+        self.schedule_cancel_reports.append(report)
         return report
 
     def place_limit_order(

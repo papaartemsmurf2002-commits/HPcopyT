@@ -194,7 +194,7 @@ def test_shadow_pending_intents_do_not_block_later_testnet_run(base_config, stor
     result = service.run_once()
 
     assert result["intents"]
-    assert result["reports"][0]["status"] == "filled"
+    assert any(report["status"] == "filled" for report in result["reports"])
     assert adapter.reports
     assert store.pending_intent_count(Mode.TESTNET) == 0
     assert service.safe_mode.reason == SafeModeReason.NONE
@@ -533,12 +533,13 @@ def test_exchange_place_exception_records_terminal_report_and_safe_mode(base_con
     )
     result = service.run_once()
     assert result["reports"][0]["exchange_status"] == "leverage_updated"
-    assert result["reports"][1]["status"] == "rejected"
-    assert result["reports"][1]["exchange_status"] == "exception"
-    assert "place_intent raised: placement exploded" in result["reports"][1]["payload"]["error"]
+    assert result["reports"][1]["exchange_status"] == "dead_man_scheduled"
+    assert result["reports"][2]["status"] == "rejected"
+    assert result["reports"][2]["exchange_status"] == "exception"
+    assert "place_intent raised: placement exploded" in result["reports"][2]["payload"]["error"]
     assert service.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
     assert store.pending_intent_count() == 0
-    assert store.count("execution_reports") == 3
+    assert store.count("execution_reports") == 4
     assert store.runtime_lease(service._runtime_lease_name("run_once")) is None
 
 
@@ -557,8 +558,9 @@ def test_exchange_updates_leverage_before_risk_increasing_open(base_config, stor
     result = service.run_once()
     assert adapter.leverage_updates == [("BTC", 2, True)]
     assert result["reports"][0]["exchange_status"] == "leverage_updated"
-    assert result["reports"][1]["status"] == "acked"
-    assert store.count("execution_reports") == 3
+    assert result["reports"][1]["exchange_status"] == "dead_man_scheduled"
+    assert result["reports"][2]["status"] == "acked"
+    assert store.count("execution_reports") == 4
 
 
 def test_exchange_blocks_order_when_leverage_update_rejects(base_config, store):
@@ -1163,8 +1165,10 @@ def test_testnet_smoke_places_cancels_and_reconciles_when_gated(base_config, sto
     result = service.testnet_smoke("BTC")
     assert result["place"]["status"] == "acked"
     assert result["cancel"]["status"] == "canceled"
+    assert result["dead_man"]["exchange_status"] == "dead_man_scheduled"
+    assert result["dead_man_clear"]["exchange_status"] == "dead_man_cleared"
     assert result["reconcile"]["source"] == "fake"
-    assert store.count("execution_reports") == 3
+    assert store.count("execution_reports") == 5
 
 
 def test_testnet_smoke_market_data_failure_trips_rest_lag(base_config, store):
@@ -1204,7 +1208,7 @@ def test_testnet_smoke_honors_runtime_rate_limiter(base_config, store):
             api_private_key="0x" + "1" * 64,
             testnet_enable=True,
         ),
-        ops=replace(base_config.ops, max_exchange_actions_per_minute=1),
+        ops=replace(base_config.ops, max_exchange_actions_per_minute=2),
     )
     adapter = FakeExecutionAdapter()
     service = CopyTraderService(config, store=store, info_client=FakeInfoClient(), execution_adapter=adapter)
@@ -1226,7 +1230,7 @@ def test_testnet_smoke_honors_persistent_rate_limiter_after_restart(base_config,
             api_private_key="0x" + "1" * 64,
             testnet_enable=True,
         ),
-        ops=replace(base_config.ops, max_exchange_actions_per_minute=1),
+        ops=replace(base_config.ops, max_exchange_actions_per_minute=2),
     )
     first_adapter = FakeExecutionAdapter()
     first = CopyTraderService(
@@ -1247,9 +1251,10 @@ def test_testnet_smoke_honors_persistent_rate_limiter_after_restart(base_config,
         execution_adapter=second_adapter,
     )
     result = second.testnet_smoke("BTC")
-    assert result["place"]["status"] == "skipped"
+    assert result["dead_man"]["status"] == "skipped"
+    assert result["dead_man"]["exchange_status"] == "blocked:rate_limit"
     assert result["place"]["exchange_status"] == "blocked:rate_limit"
-    assert "persistent action rate limit hit" in result["place"]["payload"]["detail"]
+    assert "persistent action rate limit hit" in result["dead_man"]["payload"]["detail"]
     assert result["cancel"] is None
     assert second_adapter.reports == []
     assert second.safe_mode.reason == SafeModeReason.RATE_LIMIT
@@ -1321,7 +1326,7 @@ def test_testnet_smoke_place_exception_records_report_and_skips_cancel(base_conf
     assert result["cancel"] is None
     assert result["reconcile"] is None
     assert service.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
-    assert store.count("execution_reports") == 2
+    assert store.count("execution_reports") == 3
     assert store.pending_intent_count() == 0
 
 
@@ -1345,9 +1350,10 @@ def test_testnet_smoke_reconcile_exception_trips_stale_follower(base_config, sto
     assert result["place"]["status"] == "acked"
     assert result["cancel"]["status"] == "canceled"
     assert result["reconcile"] == {"error": "reconcile down"}
+    assert result["dead_man_clear"] is None
     assert service.safe_mode.reason == SafeModeReason.STALE_FOLLOWER
     assert "testnet smoke follower reconcile failed: reconcile down" in service.safe_mode.detail
-    assert store.count("execution_reports") == 3
+    assert store.count("execution_reports") == 4
     assert store.count("reconcile_snapshots") == 0
 
 
@@ -1575,8 +1581,9 @@ def test_exchange_ack_pauses_before_second_same_cycle_intent(base_config, store)
     assert len(adapter.reports) == 2
     assert adapter.leverage_updates == [("BTC", 2, True)]
     assert result["reports"][0]["exchange_status"] == "leverage_updated"
-    assert result["reports"][1]["status"] == "acked"
-    assert result["reports"][2]["exchange_status"] == "blocked:restart_mid_fill"
+    assert result["reports"][1]["exchange_status"] == "dead_man_scheduled"
+    assert result["reports"][2]["status"] == "acked"
+    assert result["reports"][3]["exchange_status"] == "blocked:restart_mid_fill"
     assert service.safe_mode.reason == SafeModeReason.RESTART_MID_FILL
     assert store.pending_intent_count() == 1
 
@@ -1603,8 +1610,9 @@ def test_exchange_partial_fill_pauses_before_second_same_cycle_intent(base_confi
     assert len(adapter.reports) == 2
     assert adapter.leverage_updates == [("BTC", 2, True)]
     assert result["reports"][0]["exchange_status"] == "leverage_updated"
-    assert result["reports"][1]["exchange_status"] == "partial_fill"
-    assert result["reports"][2]["exchange_status"] == "blocked:partial_fill"
+    assert result["reports"][1]["exchange_status"] == "dead_man_scheduled"
+    assert result["reports"][2]["exchange_status"] == "partial_fill"
+    assert result["reports"][3]["exchange_status"] == "blocked:partial_fill"
     assert service.safe_mode.reason == SafeModeReason.PARTIAL_FILL
     assert store.pending_intent_count() == 1
 
@@ -1629,8 +1637,9 @@ def test_exchange_overfill_pauses_before_second_same_cycle_intent(base_config, s
     result = service.run_once()
     assert len(result["intents"]) == 2
     assert result["reports"][0]["exchange_status"] == "leverage_updated"
-    assert result["reports"][1]["exchange_status"] == "overfill"
-    assert result["reports"][2]["exchange_status"] == "blocked:ambiguous_exchange_response"
+    assert result["reports"][1]["exchange_status"] == "dead_man_scheduled"
+    assert result["reports"][2]["exchange_status"] == "overfill"
+    assert result["reports"][3]["exchange_status"] == "blocked:ambiguous_exchange_response"
     assert service.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
     assert "greater than expected" in service.safe_mode.detail
     assert store.pending_intent_count() == 1
@@ -1738,6 +1747,56 @@ def test_exchange_runtime_rate_limiter_blocks_burst(base_config, store):
     assert len(adapter.reports) == 1
     assert service.safe_mode.reason.value == "rate_limit"
     assert any(report["exchange_status"] == "blocked:rate_limit" for report in result["reports"])
+
+
+def test_exchange_order_arms_and_clears_dead_man_cancel(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    info = FakeInfoClient()
+    info.state["assetPositions"][0]["position"].pop("leverage", None)
+    adapter = FakeExecutionAdapter(forced_status=IntentStatus.FILLED)
+    service = CopyTraderService(config, store=store, info_client=info, execution_adapter=adapter)
+
+    result = service.run_once()
+
+    assert [report["exchange_status"] for report in result["reports"]] == [
+        "dead_man_scheduled",
+        "filled",
+        "dead_man_cleared",
+    ]
+    assert len(adapter.reports) == 1
+    assert adapter.scheduled_cancel_times[0] >= now_ms() + config.ops.dead_man_cancel_ms - 1000
+    assert adapter.scheduled_cancel_times[-1] is None
+
+
+def test_exchange_order_blocks_when_dead_man_schedule_fails(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    info = FakeInfoClient()
+    info.state["assetPositions"][0]["position"].pop("leverage", None)
+    adapter = FakeExecutionAdapter(schedule_cancel_status=IntentStatus.REJECTED)
+    service = CopyTraderService(config, store=store, info_client=info, execution_adapter=adapter)
+
+    result = service.run_once()
+
+    assert adapter.reports == []
+    assert result["reports"][0]["exchange_status"] == "rejected"
+    assert result["reports"][1]["exchange_status"].startswith("blocked:")
+    assert service.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
 
 
 def test_exchange_persistent_rate_limiter_blocks_after_restart(base_config, store):

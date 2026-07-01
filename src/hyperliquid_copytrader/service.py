@@ -392,6 +392,26 @@ class CopyTraderService:
                         self.store.append_execution_report(report)
                         reports.append(report)
                     continue
+            if self.config.mode in {Mode.TESTNET, Mode.LIVE} and intent.action in {
+                IntentAction.OPEN,
+                IntentAction.REDUCE,
+                IntentAction.CLOSE,
+            }:
+                dead_man = self._schedule_dead_man_cancel(
+                    scheduled_time_ms=now_ms() + self.config.ops.dead_man_cancel_ms,
+                    operation="run_once",
+                    count_rate=True,
+                )
+                if dead_man is not None:
+                    self.store.append_execution_report(dead_man)
+                    reports.append(dead_man)
+                if self.safe_mode.enabled or (
+                    dead_man is not None and dead_man.status != IntentStatus.ACKED
+                ):
+                    report = self._blocked_report(intent, self.safe_mode.reason, self.safe_mode.detail)
+                    self.store.append_execution_report(report)
+                    reports.append(report)
+                    continue
             runtime_decision = self._runtime_allows_execution(intent)
             if not runtime_decision.ok:
                 self.safe_mode.trip(runtime_decision.reason, runtime_decision.detail)
@@ -412,6 +432,15 @@ class CopyTraderService:
                 self._handle_non_terminal_exchange_ack(report)
                 if report.status == IntentStatus.FILLED:
                     guard.apply_projection(intent, projected_positions)
+                    if not self.safe_mode.enabled:
+                        dead_man_clear = self._schedule_dead_man_cancel(
+                            scheduled_time_ms=None,
+                            operation="run_once",
+                            count_rate=False,
+                        )
+                        if dead_man_clear is not None:
+                            self.store.append_execution_report(dead_man_clear)
+                            reports.append(dead_man_clear)
         payload = {
             "preflight": to_jsonable(preflight),
             "source_positions": to_jsonable(snapshot.positions),
@@ -629,6 +658,8 @@ class CopyTraderService:
             self.shield.exchange_error(str(report.payload))
             if not decision.ok:
                 self.safe_mode.trip(decision.reason, decision.detail)
+        elif str(report.intent_id).startswith("dead-man-"):
+            return
         elif report.status in {IntentStatus.FILLED, IntentStatus.ACKED, IntentStatus.CANCELED}:
             self.circuit_breaker.record_success()
 
@@ -733,6 +764,40 @@ class CopyTraderService:
         report = replace(report, payload=payload)
         self._record_runtime_result(report)
         return report
+
+    def _schedule_dead_man_cancel(
+        self,
+        *,
+        scheduled_time_ms: int | None,
+        operation: str,
+        count_rate: bool,
+    ) -> ExecutionReport | None:
+        if self.config.mode not in {Mode.TESTNET, Mode.LIVE}:
+            return None
+        if self.execution_adapter is None:
+            return None
+        action_name = "clear" if scheduled_time_ms is None else "schedule"
+        account = self.config.exchange.follower_account_address.lower()
+        intent_id = f"dead-man-{action_name}:{self.config.mode.value}:{account}"
+        cloid = deterministic_cloid(
+            "dead-man",
+            action_name,
+            self.config.mode.value,
+            account,
+            operation,
+            scheduled_time_ms or "none",
+            now_ms(),
+        )
+        return self._timed_exchange_action(
+            intent_id=intent_id,
+            cloid=cloid,
+            count_rate=count_rate,
+            action=lambda: self.execution_adapter.schedule_cancel(
+                scheduled_time_ms=scheduled_time_ms,
+                intent_id=intent_id,
+                cloid=cloid,
+            ),
+        )
 
     def _ensure_exchange_leverage_for_intent(
         self,
@@ -1094,6 +1159,8 @@ class CopyTraderService:
             return to_jsonable(
                 {
                     "preflight": report,
+                    "dead_man": None,
+                    "dead_man_clear": None,
                     "place": None,
                     "cancel": None,
                     "reconcile": None,
@@ -1119,6 +1186,8 @@ class CopyTraderService:
                 return to_jsonable(
                     {
                         "preflight": report,
+                        "dead_man": None,
+                        "dead_man_clear": None,
                         "place": None,
                         "cancel": None,
                         "reconcile": None,
@@ -1151,6 +1220,32 @@ class CopyTraderService:
                 created_ms=now_ms(),
                 status=IntentStatus.PENDING,
             )
+            dead_man = self._schedule_dead_man_cancel(
+                scheduled_time_ms=now_ms() + self.config.ops.dead_man_cancel_ms,
+                operation="testnet_smoke",
+                count_rate=True,
+            )
+            if dead_man is not None:
+                self.store.append_execution_report(dead_man)
+            if self.safe_mode.enabled or (
+                dead_man is not None and dead_man.status != IntentStatus.ACKED
+            ):
+                place = self._blocked_report(intent, self.safe_mode.reason, self.safe_mode.detail)
+                self.store.append_execution_report(place)
+                return to_jsonable(
+                    {
+                        "dead_man": dead_man,
+                        "dead_man_clear": None,
+                        "place": place,
+                        "cancel": None,
+                        "reconcile": None,
+                        "safe_mode": {
+                            "enabled": self.safe_mode.enabled,
+                            "reason": self.safe_mode.reason.value,
+                            "detail": self.safe_mode.detail,
+                        },
+                    }
+                )
             place = self._timed_exchange_action(
                 intent_id=intent.intent_id,
                 cloid=cloid,
@@ -1168,6 +1263,7 @@ class CopyTraderService:
             self.store.append_intent(intent)
             self.store.append_execution_report(place)
             cancel = None
+            dead_man_clear = None
             reconcile = None
             if place.status not in {IntentStatus.SKIPPED, IntentStatus.REJECTED}:
                 cancel = self._timed_exchange_action(
@@ -1189,8 +1285,18 @@ class CopyTraderService:
                     self.store.append_reconcile_snapshot(reconcile)
                     if self._check_follower_freshness(reconcile.observed_ms):
                         self._check_manual_intervention(reconcile.positions, reconcile.open_orders)
+                    if cancel.status == IntentStatus.CANCELED and not self.safe_mode.enabled:
+                        dead_man_clear = self._schedule_dead_man_cancel(
+                            scheduled_time_ms=None,
+                            operation="testnet_smoke",
+                            count_rate=False,
+                        )
+                        if dead_man_clear is not None:
+                            self.store.append_execution_report(dead_man_clear)
             return to_jsonable(
                 {
+                    "dead_man": dead_man,
+                    "dead_man_clear": dead_man_clear,
                     "place": place,
                     "cancel": cancel,
                     "reconcile": reconcile,
@@ -1244,6 +1350,7 @@ class CopyTraderService:
                 "max_exchange_actions_per_minute": self.config.ops.max_exchange_actions_per_minute,
                 "exchange_action_timeout_s": to_jsonable(self.config.ops.exchange_action_timeout_s),
                 "exchange_expires_after_ms": self.config.ops.exchange_expires_after_ms,
+                "dead_man_cancel_ms": self.config.ops.dead_man_cancel_ms,
                 "auth_probe_interval_ms": self.config.ops.auth_probe_interval_ms,
                 "info_timeout_s": to_jsonable(self.config.ops.info_timeout_s),
                 "gui_token_configured": bool(self.config.ops.gui_token),

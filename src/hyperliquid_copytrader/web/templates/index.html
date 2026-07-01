@@ -138,6 +138,7 @@
         <dt>Safe detail</dt><dd>{{ dashboard.safe_mode.detail }}</dd>
         <dt>Kill switch</dt><dd>{{ dashboard.ops.kill_switch_path }}{% if dashboard.ops.kill_switch_active %} active{% else %} clear{% endif %}</dd>
         <dt>Pending intents</dt><dd>{{ dashboard.ops.pending_intent_count }} / {{ dashboard.ops.max_open_intents }}</dd>
+        <dt>Dead-man cancel</dt><dd>{{ dashboard.ops.dead_man_cancel_ms }}ms</dd>
         <dt>Action rate</dt><dd>{{ dashboard.runtime.rate_limiter_events }} memory, {{ dashboard.runtime.persistent_rate_limiter_events }} journal / {{ dashboard.ops.max_exchange_actions_per_minute }} per minute</dd>
         <dt>Circuit breaker</dt><dd>{% if dashboard.runtime.circuit_breaker_open %}open{% else %}closed{% endif %}, {{ dashboard.runtime.circuit_breaker_failures }} memory, {{ dashboard.runtime.persistent_circuit_breaker_failures }} journal failures</dd>
         <dt>Runtime lease</dt><dd>{{ dashboard.runtime.exchange_lease_status }}{% if dashboard.runtime.exchange_lease %}, {{ dashboard.runtime.exchange_lease_ms_remaining }}ms remaining{% endif %}</dd>

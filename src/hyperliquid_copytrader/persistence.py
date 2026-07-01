@@ -430,6 +430,7 @@ class SQLiteStore:
                   AND exchange_status != 'skipped'
                   AND intent_id NOT LIKE 'auth-probe:%'
                   AND intent_id NOT LIKE 'cancel:%'
+                  AND intent_id NOT LIKE 'dead-man-clear:%'
                 """,
                 (since_ms,),
             ).fetchone()
@@ -466,7 +467,7 @@ class SQLiteStore:
         with self.lock:
             rows = self.conn.execute(
                 """
-                SELECT status, created_ms
+                SELECT intent_id, status, created_ms
                 FROM execution_reports
                 WHERE exchange_status NOT LIKE 'blocked:%'
                   AND exchange_status NOT LIKE 'settled:%'
@@ -482,10 +483,13 @@ class SQLiteStore:
         latest_failure_ms = 0
         for row in rows:
             status = str(row["status"])
+            intent_id = str(row["intent_id"] or "")
             if status == "rejected":
                 failures += 1
                 if latest_failure_ms == 0:
                     latest_failure_ms = int(row["created_ms"] or 0)
+                continue
+            if intent_id.startswith("dead-man-"):
                 continue
             if status in {"filled", "acked", "canceled"}:
                 break

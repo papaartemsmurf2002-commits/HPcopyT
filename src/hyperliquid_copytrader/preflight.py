@@ -150,6 +150,12 @@ def build_preflight_report(
     ):
         blockers.append("exchange expires-after window cannot exceed exchange action timeout")
 
+    if config.ops.dead_man_cancel_ms < 0:
+        blockers.append("dead-man cancel window cannot be negative")
+
+    if config.mode in {Mode.TESTNET, Mode.LIVE} and config.ops.dead_man_cancel_ms < 6_000:
+        blockers.append("dead-man cancel window must be at least 6000ms in exchange modes")
+
     if config.ops.auth_probe_interval_ms <= 0:
         blockers.append("auth probe interval must be positive")
 

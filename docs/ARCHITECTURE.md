@@ -149,6 +149,13 @@ the SDK client afterward, and journals the deadline in the execution report payl
 preflight requires the deadline window to be positive and no longer than the local exchange-action
 timeout.
 
+Exchange order placement is also guarded by a scheduled-cancel dead man. Before an exchange order
+intent or the testnet-smoke GTC order is placed, the service schedules cancel-all for
+`HLCT_DEAD_MAN_CANCEL_MS` in the future. Clean filled order reports and smoke cancel plus follower
+reconcile clear it; ambiguous acknowledgements, partial/over fills, timeouts, placement failures,
+and reconcile failures leave it armed. Successful dead-man heartbeat reports are journaled but do
+not reset prior order/cancel failures in the restart-seeded circuit breaker.
+
 ## Exchange Adapter
 
 The real adapter delegates signed actions to the official SDK. This avoids hand-rolled signing,

@@ -98,6 +98,27 @@ def test_exchange_expires_after_window_must_be_positive_and_within_action_timeou
     assert any("expires-after window cannot exceed" in blocker for blocker in report.blockers)
 
 
+def test_dead_man_cancel_window_must_be_valid_for_exchange_modes(base_config):
+    config = replace(base_config, ops=OpsConfig(dead_man_cancel_ms=-1))
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any("dead-man cancel window cannot be negative" in blocker for blocker in report.blockers)
+
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key=PRIVATE_KEY_1,
+            testnet_enable=True,
+        ),
+        ops=OpsConfig(dead_man_cancel_ms=5_000),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any("dead-man cancel window must be at least 6000ms" in blocker for blocker in report.blockers)
+
+
 def test_exchange_credentials_must_be_well_formed(base_config):
     config = replace(
         base_config,

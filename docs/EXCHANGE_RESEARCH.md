@@ -298,6 +298,13 @@ Implementation decisions:
   journaled in execution report payloads. Official docs note stale `expiresAfter` rejections
   consume 5x address-based rate limit, so expiry failures still trip the normal exchange error,
   local rate-limit, and circuit-breaker path.
+- Before exchange order placement, the service arms SDK `schedule_cancel` for
+  `now_ms + HLCT_DEAD_MAN_CANCEL_MS`. Official docs require the scheduled time to be at least
+  five seconds in the future and note that only ten schedule-cancel triggers are allowed per day.
+  Preflight therefore requires at least 6000ms in exchange modes. Clean terminal fills and
+  successful testnet-smoke cancel plus follower reconcile clear the schedule; ambiguous, slow,
+  rejected, or unreconciled outcomes leave it armed so unexpected resting orders are canceled by
+  the exchange.
 
 ## Copy-Trading Semantics
 
