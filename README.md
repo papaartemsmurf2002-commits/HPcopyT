@@ -43,7 +43,8 @@ positions before any order is sent.
 
 Runtime protections also enforce local exchange action rate limits, circuit breaking after
 repeated exchange failures, signed exchange-action deadlines, scheduled-cancel dead-man protection,
-and safe-mode pauses on slow/ambiguous exchange actions.
+and safe-mode pauses on slow/ambiguous exchange actions. Safe-mode status includes structured
+incident severity, required action, and resume-gate guidance in both the GUI and `/api/status`.
 
 GUI POST controls enforce same-origin checks. Set `HLCT_GUI_TOKEN` before binding the GUI to any
 non-loopback address.

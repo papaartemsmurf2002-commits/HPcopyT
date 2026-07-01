@@ -16,6 +16,7 @@ from .exchange.hyperliquid import (
     classify_order_status,
 )
 from .guard import ExecutionGuard
+from .incidents import incident_guidance
 from .models import (
     DesiredState,
     ExecutionReport,
@@ -1012,11 +1013,15 @@ class CopyTraderService:
     def _safe_mode_payload(self, *, cleared: bool) -> dict[str, Any]:
         return {
             "cleared": cleared,
-            "safe_mode": {
-                "enabled": self.safe_mode.enabled,
-                "reason": self.safe_mode.reason.value,
-                "detail": self.safe_mode.detail,
-            },
+            "safe_mode": self._safe_mode_status(),
+        }
+
+    def _safe_mode_status(self) -> dict[str, Any]:
+        return {
+            "enabled": self.safe_mode.enabled,
+            "reason": self.safe_mode.reason.value,
+            "detail": self.safe_mode.detail,
+            "incident": incident_guidance(self.safe_mode.reason, enabled=self.safe_mode.enabled),
         }
 
     def _blocked_cycle_payload(
@@ -1028,11 +1033,7 @@ class CopyTraderService:
         self.safe_mode.trip(reason, detail)
         return {
             "preflight": to_jsonable(preflight),
-            "safe_mode": {
-                "enabled": self.safe_mode.enabled,
-                "reason": self.safe_mode.reason.value,
-                "detail": self.safe_mode.detail,
-            },
+            "safe_mode": self._safe_mode_status(),
             "intents": [],
             "reports": [],
         }
@@ -1327,11 +1328,7 @@ class CopyTraderService:
         return {
             "mode": self.config.mode.value,
             "source_wallet": self.config.source_wallet,
-            "safe_mode": {
-                "enabled": self.safe_mode.enabled,
-                "reason": self.safe_mode.reason.value,
-                "detail": self.safe_mode.detail,
-            },
+            "safe_mode": self._safe_mode_status(),
             "risk": to_jsonable(asdict(self.config.risk)),
             "paper_positions": to_jsonable(self.paper.positions),
             "recent_source_events": self.store.recent("source_events", 20),

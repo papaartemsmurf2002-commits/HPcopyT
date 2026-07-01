@@ -11,11 +11,14 @@ def test_gui_dashboard_and_status_render(monkeypatch, tmp_path):
     html = client.get("/")
     assert html.status_code == 200
     assert "Hyperliquid Copytrader" in html.text
+    assert "Incident severity" in html.text
+    assert "Monitor source and follower state." in html.text
     assert "Run Once" in html.text
     assert "Settle Pending" in html.text
     status = client.get("/api/status")
     assert status.status_code == 200
     assert status.json()["mode"] == "shadow"
+    assert status.json()["safe_mode"]["incident"]["severity"] == "normal"
 
 
 def test_gui_blocks_cross_origin_control_post(monkeypatch, tmp_path):

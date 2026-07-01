@@ -234,7 +234,10 @@ prove the close through exchange truth before opening the opposite side.
 
 The GUI is local-only by default. It exposes status, source/follower identity, risk preview,
 pending intents, recent source events, execution reports, reconcile snapshots/open orders,
-safe-mode reason, pause/resume, run-once, manual reconcile, and testnet smoke controls.
+safe-mode reason, structured incident guidance, pause/resume, run-once, manual reconcile, and
+testnet smoke controls. Incident guidance is exhaustive over `SafeModeReason` values and reports
+severity, whether new risk is blocked, the required operator action, and the gate that must pass
+before resume.
 
 In exchange modes, resume is not a blind safe-mode clear. It acquires the account-wide lease, runs
 preflight, requires zero pending intents, requires the kill switch to be absent, reconciles follower

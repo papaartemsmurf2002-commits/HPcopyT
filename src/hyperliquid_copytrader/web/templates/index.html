@@ -136,6 +136,9 @@
         <dt>Follower</dt><dd>{{ dashboard.follower_account }}</dd>
         <dt>Safe reason</dt><dd>{{ dashboard.safe_mode.reason }}</dd>
         <dt>Safe detail</dt><dd>{{ dashboard.safe_mode.detail }}</dd>
+        <dt>Incident severity</dt><dd>{{ dashboard.safe_mode.incident.severity }}</dd>
+        <dt>Required action</dt><dd>{{ dashboard.safe_mode.incident.required_action }}</dd>
+        <dt>Resume gate</dt><dd>{{ dashboard.safe_mode.incident.resume_gate }}</dd>
         <dt>Kill switch</dt><dd>{{ dashboard.ops.kill_switch_path }}{% if dashboard.ops.kill_switch_active %} active{% else %} clear{% endif %}</dd>
         <dt>Pending intents</dt><dd>{{ dashboard.ops.pending_intent_count }} / {{ dashboard.ops.max_open_intents }}</dd>
         <dt>Dead-man cancel</dt><dd>{{ dashboard.ops.dead_man_cancel_ms }}ms</dd>

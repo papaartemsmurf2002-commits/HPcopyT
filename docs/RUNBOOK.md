@@ -225,6 +225,9 @@ The HTML operator page embeds the token into local control forms. External sites
 through the browser same-origin policy, and POST controls also reject cross-origin requests.
 Authorized GUI control failures, including invalid form values or unexpected service exceptions,
 trip safe mode and redirect back to the dashboard. Read the safe-mode detail before retrying.
+The dashboard and `/api/status` also include incident severity, the required action, and the
+resume gate for the active safe-mode reason. Treat that guidance as the minimum recovery checklist;
+do not clear safe mode until the listed gate is true.
 
 ## Recovery
 
