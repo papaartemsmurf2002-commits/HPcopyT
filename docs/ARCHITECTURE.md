@@ -116,7 +116,9 @@ the pending intent details, the exchange open order must also match coin, side, 
 reduce-only flag.
 Pending-intent restart guards, settlement, resume, manual reconcile, and dashboard counts are scoped
 to the active mode. Shadow-mode intended deltas remain in the append-only journal for diagnosis but
-do not block a later testnet/live run as unresolved exchange orders.
+do not block a later testnet/live run as unresolved exchange orders. The dashboard's runtime state
+and recent intent table are also active-mode scoped; raw journal table counts remain available via
+`verify` and direct DB inspection.
 
 Journal serialization redacts sensitive keys such as private keys, tokens, passwords, seeds, and
 secrets before storage. Config revision IDs are derived from redacted config snapshots, not raw

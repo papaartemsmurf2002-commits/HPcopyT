@@ -360,27 +360,38 @@ class SQLiteStore:
                 ) from exc
         return positions
 
-    def rebuild_runtime_state(self) -> dict[str, Any]:
-        with self.lock:
-            pending = self.conn.execute(
-                """
-            SELECT * FROM follower_intents
-            WHERE status IN ('pending', 'sent', 'acked')
-              AND NOT EXISTS (
-                SELECT 1 FROM execution_reports
-                WHERE execution_reports.cloid = follower_intents.cloid
-                  AND execution_reports.status IN ('filled', 'canceled', 'rejected', 'skipped')
-              )
-            ORDER BY seq
-            """
-            ).fetchall()
+    def rebuild_runtime_state(self, mode: Mode | None = None) -> dict[str, Any]:
         return {
             "source_event_count": self.count("source_events"),
-            "desired_state_count": self.count("desired_states"),
-            "pending_intents": [dict(row) for row in pending],
+            "desired_state_count": self.desired_state_count(mode),
+            "pending_intents": self.pending_intents(mode),
             "latest_safe_mode": self.latest_safe_mode(),
             "latest_source_events": self.recent("source_events", 10),
         }
+
+    def desired_state_count(self, mode: Mode | None = None) -> int:
+        if mode is None:
+            return self.count("desired_states")
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT count(*) FROM desired_states WHERE mode = ?",
+                (mode.value,),
+            ).fetchone()
+        return int(row[0])
+
+    def recent_intents(self, mode: Mode | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if mode is None:
+            return self.recent("follower_intents", limit)
+        with self.lock:
+            rows = self.conn.execute(
+                """
+                SELECT * FROM follower_intents
+                WHERE mode = ?
+                ORDER BY seq DESC LIMIT ?
+                """,
+                (mode.value, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def intent_by_cloid(self, cloid: str) -> dict[str, Any] | None:
         with self.lock:

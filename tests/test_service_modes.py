@@ -180,6 +180,29 @@ def test_shadow_pending_intents_do_not_block_later_testnet_run(base_config, stor
     assert service.safe_mode.reason == SafeModeReason.NONE
 
 
+def test_dashboard_runtime_view_is_scoped_to_active_mode(base_config, store):
+    shadow = CopyTraderService(base_config, store=store, info_client=FakeInfoClient())
+    assert shadow.run_once()["intents"]
+
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    service = CopyTraderService(config, store=store, info_client=FakeInfoClient(), execution_adapter=FakeExecutionAdapter())
+    dashboard = service.dashboard()
+
+    assert dashboard["ops"]["pending_intent_count"] == 0
+    assert dashboard["runtime_state"]["pending_intents"] == []
+    assert dashboard["runtime_state"]["desired_state_count"] == 0
+    assert dashboard["recent_intents"] == []
+    assert store.count("follower_intents") == 1
+
+
 def test_shadow_mode_reuses_planning_identity_for_identical_reconciles(base_config, store, monkeypatch):
     counter = {"ticks": 0}
 

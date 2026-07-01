@@ -179,6 +179,66 @@ def test_pending_intents_can_be_scoped_by_mode(store):
     assert [row["intent_id"] for row in store.pending_intents(Mode.TESTNET)] == ["testnet-intent"]
 
 
+def test_runtime_state_and_recent_intents_can_be_scoped_by_mode(store):
+    shadow = FollowerIntent(
+        intent_id="shadow-intent",
+        cloid="0x33333333333333333333333333333333",
+        action=IntentAction.OPEN,
+        coin="BTC",
+        side="buy",
+        size=Decimal("0.01"),
+        price=Decimal("50000"),
+        reduce_only=False,
+        mode=Mode.SHADOW,
+        source_event_key="source-shadow",
+        reason="shadow",
+        created_ms=now_ms(),
+    )
+    testnet = FollowerIntent(
+        intent_id="testnet-intent",
+        cloid="0x44444444444444444444444444444444",
+        action=IntentAction.OPEN,
+        coin="BTC",
+        side="buy",
+        size=Decimal("0.01"),
+        price=Decimal("50000"),
+        reduce_only=False,
+        mode=Mode.TESTNET,
+        source_event_key="source-testnet",
+        reason="testnet",
+        created_ms=now_ms(),
+    )
+    store.append_intent(shadow)
+    store.append_intent(testnet)
+    store.append_desired_state(
+        DesiredState(
+            state_id="shadow-desired",
+            source_event_key="source-shadow",
+            mode=Mode.SHADOW,
+            positions={"BTC": Position("BTC", Decimal("0.01"))},
+            reason="shadow desired",
+            created_ms=now_ms(),
+        )
+    )
+    store.append_desired_state(
+        DesiredState(
+            state_id="testnet-desired",
+            source_event_key="source-testnet",
+            mode=Mode.TESTNET,
+            positions={"BTC": Position("BTC", Decimal("0.01"))},
+            reason="testnet desired",
+            created_ms=now_ms(),
+        )
+    )
+
+    runtime = store.rebuild_runtime_state(Mode.TESTNET)
+    assert runtime["desired_state_count"] == 1
+    assert [row["intent_id"] for row in runtime["pending_intents"]] == ["testnet-intent"]
+    assert [row["intent_id"] for row in store.recent_intents(Mode.TESTNET)] == ["testnet-intent"]
+    assert store.rebuild_runtime_state()["desired_state_count"] == 2
+    assert {row["intent_id"] for row in store.recent_intents()} == {"shadow-intent", "testnet-intent"}
+
+
 def test_latest_desired_positions_rebuilds_expected_exchange_baseline(store):
     desired = DesiredState(
         state_id="desired-1",

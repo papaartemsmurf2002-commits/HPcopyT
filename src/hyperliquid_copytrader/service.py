@@ -1141,11 +1141,11 @@ class CopyTraderService:
             "risk": to_jsonable(asdict(self.config.risk)),
             "paper_positions": to_jsonable(self.paper.positions),
             "recent_source_events": self.store.recent("source_events", 20),
-            "recent_intents": self.store.recent("follower_intents", 20),
+            "recent_intents": self.store.recent_intents(self.config.mode, 20),
             "recent_reports": self.store.recent("execution_reports", 20),
             "recent_reconciles": self.store.recent("reconcile_snapshots", 20),
             "recent_safe_mode": self.store.recent("safe_mode_transitions", 10),
-            "runtime_state": self.store.rebuild_runtime_state(),
+            "runtime_state": self.store.rebuild_runtime_state(self.config.mode),
             "follower_account": self.config.exchange.follower_account_address or "local paper/shadow",
             "ops": {
                 "kill_switch_path": str(kill_switch),
