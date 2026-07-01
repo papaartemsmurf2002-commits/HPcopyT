@@ -106,6 +106,10 @@ Account-state decision:
 - Static preflight derives the signing address from the configured private key. It blocks source
   wallet signer collisions, vault/subaccount signer collisions, and unusable key scalars before any
   SDK call.
+- Runtime account preflight rejects empty or malformed `clearinghouseState` results, non-list
+  `openOrders`, non-positive margin account value, and unavailable/erroring `userRateLimit`
+  diagnostics before any exchange action. This directly addresses the documented pitfall where
+  querying an API wallet address can appear as an empty account.
 
 ## WebSocket Usage
 

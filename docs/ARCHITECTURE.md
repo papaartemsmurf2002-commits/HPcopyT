@@ -154,6 +154,12 @@ action address, and warns when the signer is the follower main wallet instead of
 wallet. If `HLCT_VAULT_ADDRESS` is set, it must equal `HLCT_FOLLOWER_ACCOUNT_ADDRESS` so SDK
 actions and `/info` reconciliation refer to the same account.
 
+Runtime exchange account preflight also proves that `/info` can read the configured follower as a
+real trading account before any order path runs. The `clearinghouseState` response must include an
+`assetPositions` list, a parseable positive margin account value, `openOrders` must be list-shaped,
+and `userRateLimit` diagnostics must be reachable. Empty account-state objects are treated as a
+likely API-wallet-address or wrong-account query and block exchange modes.
+
 The adapter supports:
 
 - account preflight,

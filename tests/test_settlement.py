@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
+from typing import Any
 
 from hyperliquid_copytrader.cloid import deterministic_cloid
 from hyperliquid_copytrader.config import ExchangeConfig
@@ -50,6 +51,45 @@ class FakeCloid:
     @classmethod
     def from_str(cls, value):
         return ("cloid-object", value)
+
+
+class AccountPreflightInfo:
+    def __init__(
+        self,
+        *,
+        state: Any | None = None,
+        open_orders: Any | None = None,
+        rate_limit: Any | None = None,
+    ):
+        self.state = (
+            {
+                "assetPositions": [],
+                "crossMarginSummary": {"accountValue": "1000"},
+                "marginSummary": {"accountValue": "1000"},
+                "withdrawable": "1000",
+            }
+            if state is None
+            else state
+        )
+        self.open_orders_response = [] if open_orders is None else open_orders
+        self.rate_limit = (
+            {"nRequestsUsed": 1, "nRequestsCap": 10000}
+            if rate_limit is None
+            else rate_limit
+        )
+        self.calls: list[tuple[str, str]] = []
+
+    def user_state(self, address: str):
+        self.calls.append(("user_state", address))
+        return self.state
+
+    def open_orders(self, address: str):
+        self.calls.append(("open_orders", address))
+        return self.open_orders_response
+
+    def user_rate_limit(self, address: str):
+        self.calls.append(("user_rate_limit", address))
+        return self.rate_limit
 
 
 def pending_intent(cloid: str = "0x11111111111111111111111111111111") -> FollowerIntent:
@@ -102,6 +142,69 @@ def test_real_adapter_order_status_uses_cloid_specific_query(base_config):
         ("oid", "0xf000000000000000000000000000000000000000", 12345),
         ("oid", "0xf000000000000000000000000000000000000000", 67890),
     ]
+
+
+def make_account_preflight_adapter(
+    base_config, info: AccountPreflightInfo
+) -> HyperliquidExecutionAdapter:
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = HyperliquidExecutionAdapter(config)
+    adapter._info = info
+    return adapter
+
+
+def test_real_adapter_account_preflight_requires_usable_account_state(base_config):
+    info = AccountPreflightInfo()
+    adapter = make_account_preflight_adapter(base_config, info)
+
+    assert adapter.account_preflight() == []
+    assert info.calls == [
+        ("user_state", "0xf000000000000000000000000000000000000000"),
+        ("open_orders", "0xf000000000000000000000000000000000000000"),
+        ("user_rate_limit", "0xf000000000000000000000000000000000000000"),
+    ]
+
+
+def test_real_adapter_account_preflight_rejects_empty_agent_wallet_state(base_config):
+    adapter = make_account_preflight_adapter(base_config, AccountPreflightInfo(state={}))
+    blockers = adapter.account_preflight()
+    assert any("account state is empty" in blocker for blocker in blockers)
+    assert any("not an API wallet" in blocker for blocker in blockers)
+
+
+def test_real_adapter_account_preflight_rejects_unfunded_or_malformed_state(base_config):
+    unfunded = AccountPreflightInfo(
+        state={
+            "assetPositions": [],
+            "marginSummary": {"accountValue": "0"},
+            "withdrawable": "0",
+        }
+    )
+    blockers = make_account_preflight_adapter(base_config, unfunded).account_preflight()
+    assert "Hyperliquid follower accountValue must be positive before exchange mode" in blockers
+
+    malformed = AccountPreflightInfo(state={"assetPositions": {}, "marginSummary": {}})
+    blockers = make_account_preflight_adapter(base_config, malformed).account_preflight()
+    assert "Hyperliquid account state missing assetPositions list" in blockers
+    assert "Hyperliquid account state missing marginSummary accountValue" in blockers
+
+
+def test_real_adapter_account_preflight_rejects_bad_orders_or_rate_limit_diagnostics(base_config):
+    bad_orders = AccountPreflightInfo(open_orders={"unexpected": "shape"})
+    blockers = make_account_preflight_adapter(base_config, bad_orders).account_preflight()
+    assert "Hyperliquid open-orders query returned non-list response" in blockers
+
+    bad_rate_limit = AccountPreflightInfo(rate_limit={"error": "rate limited"})
+    blockers = make_account_preflight_adapter(base_config, bad_rate_limit).account_preflight()
+    assert any("userRateLimit diagnostic returned error" in blocker for blocker in blockers)
 
 
 def test_classify_action_response_distinguishes_partial_and_full_fills():

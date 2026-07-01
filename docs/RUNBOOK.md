@@ -74,6 +74,12 @@ and unsafe slippage settings before any exchange-mode action can run. If the sig
 the follower main account, preflight warns because an approved API wallet is safer than running the
 bot with the main wallet private key.
 
+In testnet/live, account preflight also queries Hyperliquid `/info` for follower
+`clearinghouseState`, `openOrders`, and `userRateLimit`. The follower address must return a
+non-empty account-state object with an `assetPositions` list and positive margin account value.
+An empty state usually means `HLCT_FOLLOWER_ACCOUNT_ADDRESS` is an API wallet address or otherwise
+not the real master/subaccount/vault trading account.
+
 `verify` also runs a local DB security audit. A failed `security.passed` means a journal row may
 contain unredacted sensitive material; stop the service, preserve the DB for investigation, rotate
 affected keys, and start with a clean journal after export/redaction.
@@ -127,6 +133,7 @@ Required:
 - `HLCT_TESTNET_ENABLE=true`
 - valid `HLCT_FOLLOWER_ACCOUNT_ADDRESS`
 - valid `HLCT_API_PRIVATE_KEY`
+- follower `/info` state with positive margin account value
 - nonzero risk caps
 - gross exposure cap large enough for the smoke order and intended portfolio
 - passing preflight

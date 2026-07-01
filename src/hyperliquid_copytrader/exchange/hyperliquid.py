@@ -107,15 +107,27 @@ class HyperliquidExecutionAdapter:
             return blockers
         try:
             state = self.info.user_state(self.account)
-            self.info.open_orders(self.account)
+            open_orders = self.info.open_orders(self.account)
+            rate_limit = self._user_rate_limit()
         except Exception as exc:
             blockers.append(f"Hyperliquid account query failed: {exc}")
             return blockers
-        if not isinstance(state, dict):
-            blockers.append("Hyperliquid account query returned non-object state")
+        blockers.extend(_validate_account_state(state))
+        if not isinstance(open_orders, list):
+            blockers.append("Hyperliquid open-orders query returned non-list response")
+        blockers.extend(_validate_user_rate_limit(rate_limit))
         if self.config.mode.value == "live" and self.base_url != MAINNET_REST:
             blockers.append("live mode must use mainnet REST URL")
         return blockers
+
+    def _user_rate_limit(self) -> Any:
+        user_rate_limit = getattr(self.info, "user_rate_limit", None)
+        if callable(user_rate_limit):
+            return user_rate_limit(self.account)
+        post = getattr(self.info, "post", None)
+        if callable(post):
+            return post("/info", {"type": "userRateLimit", "user": self.account})
+        raise RuntimeError("Hyperliquid SDK Info client does not expose userRateLimit")
 
     def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
         if intent.action == IntentAction.NOOP or intent.status == IntentStatus.SKIPPED:
@@ -355,6 +367,52 @@ def classify_action_response(
     if effective_type in {"order", "cancel", "cancelbycloid", "cancel_by_cloid"}:
         return IntentStatus.ACKED, f"ambiguous_{effective_type}_response", filled_size
     return IntentStatus.ACKED, "acked", filled_size
+
+
+def _validate_account_state(state: Any) -> list[str]:
+    blockers: list[str] = []
+    if not isinstance(state, dict):
+        return ["Hyperliquid account query returned non-object state"]
+    if not state:
+        return [
+            "Hyperliquid account state is empty; verify HLCT_FOLLOWER_ACCOUNT_ADDRESS is the "
+            "master/subaccount/vault address, not an API wallet"
+        ]
+    asset_positions = state.get("assetPositions")
+    if not isinstance(asset_positions, list):
+        blockers.append("Hyperliquid account state missing assetPositions list")
+
+    margin_summary = _margin_summary(state)
+    if margin_summary is None:
+        blockers.append("Hyperliquid account state missing marginSummary accountValue")
+        return blockers
+
+    try:
+        account_value = parse_decimal(margin_summary["accountValue"])
+    except Exception as exc:
+        blockers.append(f"Hyperliquid accountValue is not parseable: {exc}")
+        return blockers
+    if account_value <= 0:
+        blockers.append("Hyperliquid follower accountValue must be positive before exchange mode")
+    return blockers
+
+
+def _margin_summary(state: dict[str, Any]) -> dict[str, Any] | None:
+    for key in ("marginSummary", "crossMarginSummary"):
+        summary = state.get(key)
+        if isinstance(summary, dict) and summary.get("accountValue") is not None:
+            return summary
+    return None
+
+
+def _validate_user_rate_limit(rate_limit: Any) -> list[str]:
+    if isinstance(rate_limit, dict):
+        if _status_has_key_or_value(rate_limit, "error", "rate limit"):
+            return [f"Hyperliquid userRateLimit diagnostic returned error: {rate_limit}"]
+        return []
+    if rate_limit is None:
+        return ["Hyperliquid userRateLimit diagnostic returned empty response"]
+    return ["Hyperliquid userRateLimit diagnostic returned non-object response"]
 
 
 def classify_leverage_response(response: Any) -> tuple[IntentStatus, str]:
