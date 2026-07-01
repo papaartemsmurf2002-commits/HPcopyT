@@ -49,6 +49,10 @@ Implementation decisions:
   risk-increasing opens when source leverage is known and within configured/exchange caps.
 - Prefer websocket streams for low-latency observation, but treat them as non-authoritative
   until reconciled with `/info` snapshots after reconnect, startup, or ambiguity.
+- Use the SDK `noop(nonce)` as a signed exchange-mode auth probe before testnet/live actions. The
+  official exchange docs describe `noop` as a no-operation that marks a nonce used; it proves
+  signing, API-wallet authorization, and vault/subaccount action targeting without placing market
+  risk.
 - The official SDK package is current on PyPI and supports Python 3.11 as a runtime. This repo
   still tests its adapter boundaries with fakes because SDK development docs historically mentioned
   narrower dev-environment constraints.
@@ -115,6 +119,8 @@ Account-state decision:
   require `HLCT_VAULT_ADDRESS` to be configured to the same follower address because signed
   exchange actions for those accounts must carry `vaultAddress`. `User` blocks if a vault address
   is configured.
+- Signed `noop` auth probe success is cached by journaled `auth_probe_ok` execution reports for
+  `HLCT_AUTH_PROBE_INTERVAL_MS`; stale or failed probes block exchange-mode preflight.
 
 ## WebSocket Usage
 

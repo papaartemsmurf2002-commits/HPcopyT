@@ -36,6 +36,7 @@ CONFIG_SCHEMA: dict[str, Any] = {
     "circuit_breaker_failure_threshold": "consecutive exchange failures before pause",
     "circuit_breaker_cooldown_ms": "minimum pause window after circuit breaker opens",
     "exchange_action_timeout_s": "maximum acceptable exchange action latency",
+    "auth_probe_interval_ms": "minimum interval between signed exchange no-op auth probes",
     "info_timeout_s": "HTTP timeout for info endpoint calls",
     "gui_token": "optional operator token required for GUI control POSTs",
     "runtime_lease_ttl_ms": "SQLite lease TTL used to block concurrent exchange actors",
@@ -76,6 +77,7 @@ class OpsConfig:
     circuit_breaker_failure_threshold: int = 3
     circuit_breaker_cooldown_ms: int = 60_000
     exchange_action_timeout_s: Decimal = Decimal("15")
+    auth_probe_interval_ms: int = 600_000
     info_timeout_s: Decimal = Decimal("10")
     gui_token: str = ""
     runtime_lease_ttl_ms: int = 30_000
@@ -189,6 +191,7 @@ def load_config(mode_override: str | None = None) -> AppConfig:
         circuit_breaker_failure_threshold=_int_env("HLCT_CIRCUIT_BREAKER_FAILURE_THRESHOLD", 3, errors),
         circuit_breaker_cooldown_ms=_int_env("HLCT_CIRCUIT_BREAKER_COOLDOWN_MS", 60_000, errors),
         exchange_action_timeout_s=_decimal_env("HLCT_EXCHANGE_ACTION_TIMEOUT_S", Decimal("15"), errors) or Decimal("0"),
+        auth_probe_interval_ms=_int_env("HLCT_AUTH_PROBE_INTERVAL_MS", 600_000, errors),
         info_timeout_s=_decimal_env("HLCT_INFO_TIMEOUT_S", Decimal("10"), errors) or Decimal("0"),
         gui_token=os.getenv("HLCT_GUI_TOKEN", "").strip(),
         runtime_lease_ttl_ms=_int_env("HLCT_RUNTIME_LEASE_TTL_MS", 30_000, errors),

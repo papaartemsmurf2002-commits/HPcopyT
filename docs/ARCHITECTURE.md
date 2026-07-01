@@ -52,8 +52,8 @@ before testnet or live actions can proceed.
    state.
 9. Paper mode applies intents to the deterministic `PaperAccount`.
 10. Testnet/live modes call the official Hyperliquid Python SDK only after preflight, guard,
-   rate-limit, and circuit-breaker gates pass. If source leverage is known and a risk-increasing
-   open needs a different follower leverage setting, the service sends a journaled SDK
+    rate-limit, and circuit-breaker gates pass. If source leverage is known and a risk-increasing
+    open needs a different follower leverage setting, the service sends a journaled SDK
    `update_leverage` action immediately before that open. A rejected or slow leverage update blocks
    the order. Ambiguous leverage responses are rejected unless they explicitly report
    `updateLeverage` success.
@@ -162,10 +162,17 @@ action target. Empty account-state objects are treated as a likely API-wallet-ad
 wrong-account query and block exchange modes. `agent` and `missing` roles block outright. `vault`
 and `subAccount` roles require `HLCT_VAULT_ADDRESS` to be set to the follower account, while a
 normal `user` role blocks if a vault address is configured.
+After those read-only checks pass, exchange-mode preflight runs a signed SDK `noop` auth probe
+unless a recent successful `auth_probe_ok` report exists within `HLCT_AUTH_PROBE_INTERVAL_MS`.
+The probe is lease-protected, timeout-checked, and journaled as an execution report. It proves the
+configured signer can authenticate for the configured action target without placing market risk.
+Auth-probe reports are excluded from trading-action burst and circuit-breaker statistics so a
+successful credential check cannot mask prior order/cancel failures.
 
 The adapter supports:
 
 - account preflight,
+- signed auth probe,
 - deterministic cloid order placement,
 - GTC place/cancel testnet smoke,
 - cancel by cloid,

@@ -73,6 +73,13 @@ def test_runtime_lease_ttl_must_be_positive(base_config):
     assert any("runtime lease TTL" in blocker for blocker in report.blockers)
 
 
+def test_auth_probe_interval_must_be_positive(base_config):
+    config = replace(base_config, ops=OpsConfig(auth_probe_interval_ms=0))
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any("auth probe interval" in blocker for blocker in report.blockers)
+
+
 def test_exchange_credentials_must_be_well_formed(base_config):
     config = replace(
         base_config,

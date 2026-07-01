@@ -10,6 +10,7 @@ from hyperliquid_copytrader.exchange.hyperliquid import (
     FakeExecutionAdapter,
     HyperliquidExecutionAdapter,
     classify_action_response,
+    classify_auth_probe_response,
     classify_leverage_response,
     classify_order_status,
 )
@@ -353,6 +354,21 @@ def test_classify_action_response_handles_documented_cancel_shapes():
         IntentStatus.REJECTED,
         "rejected",
         None,
+    )
+
+
+def test_classify_auth_probe_response_requires_ok_without_error():
+    assert classify_auth_probe_response({"status": "ok", "response": {"type": "default"}}) == (
+        IntentStatus.ACKED,
+        "auth_probe_ok",
+    )
+    assert classify_auth_probe_response({"status": "ok", "response": {"error": "bad agent"}}) == (
+        IntentStatus.REJECTED,
+        "rejected",
+    )
+    assert classify_auth_probe_response({"status": "wat"}) == (
+        IntentStatus.REJECTED,
+        "ambiguous_auth_probe_response",
     )
 
 

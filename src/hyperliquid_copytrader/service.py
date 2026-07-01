@@ -94,12 +94,91 @@ class CopyTraderService:
     def preflight(self) -> PreflightReport:
         client = self.execution_adapter if self.config.mode in {Mode.TESTNET, Mode.LIVE} else None
         report = build_preflight_report(self.config, client=client)
+        if report.passed:
+            report = self._preflight_auth_probe(report)
         if not report.passed:
+            if self.safe_mode.enabled and self.safe_mode.reason == SafeModeReason.CONCURRENT_INSTANCE:
+                return report
             reason = SafeModeReason.LIVE_BLOCKED if self.config.mode == Mode.LIVE else SafeModeReason.PREFLIGHT_FAILED
             if self.config.mode == Mode.TESTNET:
                 reason = SafeModeReason.TESTNET_BLOCKED
             self.safe_mode.trip(reason, "; ".join(report.blockers))
         return report
+
+    def _preflight_auth_probe(self, report: PreflightReport) -> PreflightReport:
+        if self.config.mode not in {Mode.TESTNET, Mode.LIVE}:
+            return report
+        if self.execution_adapter is None:
+            return self._preflight_with_blocker(report, "exchange auth probe requires execution adapter")
+        if self._recent_auth_probe_ok():
+            return report
+        if not self._acquire_exchange_lease("auth_probe"):
+            return self._preflight_with_blocker(
+                report,
+                f"exchange auth probe could not acquire runtime lease: {self.safe_mode.detail}",
+            )
+        try:
+            account = self.config.exchange.follower_account_address.lower()
+            intent_id = f"auth-probe:{self.config.mode.value}:{account}"
+            cloid = deterministic_cloid("auth-probe", self.config.mode.value, account, now_ms())
+            started = monotonic()
+            try:
+                probe = self.execution_adapter.auth_probe(intent_id=intent_id, cloid=cloid)
+            except Exception as exc:
+                elapsed_s = Decimal(str(round(monotonic() - started, 6)))
+                probe = self._exception_exchange_report(
+                    intent_id=intent_id,
+                    cloid=cloid,
+                    detail=f"auth_probe raised: {exc}",
+                    elapsed_s=elapsed_s,
+                )
+            elapsed_s = Decimal(str(round(monotonic() - started, 6)))
+            payload = dict(probe.payload)
+            payload["elapsed_s"] = elapsed_s
+            probe = replace(probe, payload=payload)
+            if elapsed_s > self.config.ops.exchange_action_timeout_s:
+                probe = replace(
+                    probe,
+                    status=IntentStatus.REJECTED,
+                    exchange_status="auth_probe_timeout",
+                    payload={
+                        **payload,
+                        "original_status": probe.status.value,
+                        "original_exchange_status": probe.exchange_status,
+                    },
+                )
+                self.store.append_execution_report(probe)
+                return self._preflight_with_blocker(
+                    report,
+                    (
+                        f"exchange auth probe took {elapsed_s}s > "
+                        f"{self.config.ops.exchange_action_timeout_s}s"
+                    ),
+                )
+            self.store.append_execution_report(probe)
+            if probe.status == IntentStatus.ACKED and probe.exchange_status == "auth_probe_ok":
+                return report
+            detail = f"exchange auth probe failed: {probe.exchange_status}"
+            if isinstance(probe.payload, dict):
+                error = probe.payload.get("error") or probe.payload.get("detail")
+                if error:
+                    detail = f"{detail}: {error}"
+            return self._preflight_with_blocker(report, detail)
+        finally:
+            self._release_exchange_lease("auth_probe")
+
+    def _recent_auth_probe_ok(self) -> bool:
+        account = self.config.exchange.follower_account_address.lower()
+        since_ms = now_ms() - self.config.ops.auth_probe_interval_ms
+        return self.store.latest_successful_auth_probe(
+            mode=self.config.mode,
+            account=account,
+            since_ms=since_ms,
+        ) is not None
+
+    @staticmethod
+    def _preflight_with_blocker(report: PreflightReport, blocker: str) -> PreflightReport:
+        return replace(report, passed=False, blockers=[*report.blockers, blocker])
 
     def load_asset_meta(self) -> dict[str, AssetMeta]:
         payload = self.info_client.info({"type": "meta"})
@@ -1164,6 +1243,7 @@ class CopyTraderService:
                 "max_open_intents": self.config.ops.max_open_intents,
                 "max_exchange_actions_per_minute": self.config.ops.max_exchange_actions_per_minute,
                 "exchange_action_timeout_s": to_jsonable(self.config.ops.exchange_action_timeout_s),
+                "auth_probe_interval_ms": self.config.ops.auth_probe_interval_ms,
                 "info_timeout_s": to_jsonable(self.config.ops.info_timeout_s),
                 "gui_token_configured": bool(self.config.ops.gui_token),
                 "runtime_lease_ttl_ms": self.config.ops.runtime_lease_ttl_ms,

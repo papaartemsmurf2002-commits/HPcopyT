@@ -81,12 +81,68 @@ def test_recent_counted_exchange_action_stats_excludes_local_blockers_and_reads(
             exchange_status="canceled",
             exchange_ts_ms=created,
         ),
+        ExecutionReport(
+            report_id="auth-probe-action",
+            intent_id="auth-probe:testnet:0xf000000000000000000000000000000000000000",
+            cloid="0x55555555555555555555555555555555",
+            status=IntentStatus.ACKED,
+            exchange_status="auth_probe_ok",
+            exchange_ts_ms=created,
+        ),
     ]
     for report in reports:
         store.append_execution_report(report)
     stats = store.recent_counted_exchange_action_stats(created - 1)
     assert stats["count"] == 1
     assert stats["oldest_ms"] >= created
+
+
+def test_latest_successful_auth_probe_is_scoped_by_mode_account_and_time(store):
+    created = now_ms()
+    matching = ExecutionReport(
+        report_id="auth-probe-match",
+        intent_id="auth-probe:testnet:0xf000000000000000000000000000000000000000",
+        cloid="0x11111111111111111111111111111111",
+        status=IntentStatus.ACKED,
+        exchange_status="auth_probe_ok",
+        exchange_ts_ms=created,
+    )
+    wrong_status = ExecutionReport(
+        report_id="auth-probe-rejected",
+        intent_id="auth-probe:testnet:0xf000000000000000000000000000000000000000",
+        cloid="0x22222222222222222222222222222222",
+        status=IntentStatus.REJECTED,
+        exchange_status="rejected",
+        exchange_ts_ms=created,
+    )
+    wrong_account = ExecutionReport(
+        report_id="auth-probe-other-account",
+        intent_id="auth-probe:testnet:0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        cloid="0x33333333333333333333333333333333",
+        status=IntentStatus.ACKED,
+        exchange_status="auth_probe_ok",
+        exchange_ts_ms=created,
+    )
+    for report in (wrong_status, wrong_account, matching):
+        store.append_execution_report(report)
+
+    row = store.latest_successful_auth_probe(
+        mode=Mode.TESTNET,
+        account="0xF000000000000000000000000000000000000000",
+        since_ms=created - 1,
+    )
+    assert row is not None
+    assert row["report_id"] == "auth-probe-match"
+    assert store.latest_successful_auth_probe(
+        mode=Mode.LIVE,
+        account="0xf000000000000000000000000000000000000000",
+        since_ms=created - 1,
+    ) is None
+    assert store.latest_successful_auth_probe(
+        mode=Mode.TESTNET,
+        account="0xf000000000000000000000000000000000000000",
+        since_ms=now_ms() + 1,
+    ) is None
 
 
 def test_consecutive_exchange_failure_stats_resets_on_success_and_excludes_local_rows(store):
@@ -114,6 +170,14 @@ def test_consecutive_exchange_failure_stats_resets_on_success_and_excludes_local
             cloid="0xcccccccccccccccccccccccccccccccc",
             status=IntentStatus.SKIPPED,
             exchange_status="blocked:rate_limit",
+            exchange_ts_ms=created,
+        ),
+        ExecutionReport(
+            report_id="auth-probe-success",
+            intent_id="auth-probe:testnet:0xf000000000000000000000000000000000000000",
+            cloid="0xcacacacacacacacacacacacacacacaca",
+            status=IntentStatus.ACKED,
+            exchange_status="auth_probe_ok",
             exchange_ts_ms=created,
         ),
         ExecutionReport(

@@ -25,6 +25,9 @@ class ExecutionAdapter(Protocol):
     def account_preflight(self) -> list[str]:
         ...
 
+    def auth_probe(self, *, intent_id: str, cloid: str) -> ExecutionReport:
+        ...
+
     def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
         ...
 
@@ -139,6 +142,33 @@ class HyperliquidExecutionAdapter:
         if callable(post):
             return post("/info", {"type": "userRateLimit", "user": self.account})
         raise RuntimeError("Hyperliquid SDK Info client does not expose userRateLimit")
+
+    def auth_probe(self, *, intent_id: str, cloid: str) -> ExecutionReport:
+        observed = now_ms()
+        try:
+            response = self.exchange.noop(observed)
+        except Exception as exc:
+            return ExecutionReport(
+                report_id=deterministic_cloid(
+                    "auth-probe-report", intent_id, cloid, "exception", str(exc), observed
+                ),
+                intent_id=intent_id,
+                cloid=cloid,
+                status=IntentStatus.REJECTED,
+                exchange_status="exception",
+                exchange_ts_ms=observed,
+                payload={"error": str(exc)},
+            )
+        status, exchange_status = classify_auth_probe_response(response)
+        return ExecutionReport(
+            report_id=deterministic_cloid("auth-probe-report", intent_id, cloid, response, observed),
+            intent_id=intent_id,
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=observed,
+            payload={"response": response},
+        )
 
     def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
         if intent.action == IntentAction.NOOP or intent.status == IntentStatus.SKIPPED:
@@ -380,6 +410,17 @@ def classify_action_response(
     return IntentStatus.ACKED, "acked", filled_size
 
 
+def classify_auth_probe_response(response: Any) -> tuple[IntentStatus, str]:
+    if _status_has_key_or_value(response, "error", "rejected"):
+        return IntentStatus.REJECTED, "rejected"
+    if isinstance(response, dict) and str(response.get("status", "")).lower() == "ok":
+        return IntentStatus.ACKED, "auth_probe_ok"
+    text = str(response).lower()
+    if text.strip() == "ok" or "'status': 'ok'" in text or '"status": "ok"' in text:
+        return IntentStatus.ACKED, "auth_probe_ok"
+    return IntentStatus.REJECTED, "ambiguous_auth_probe_response"
+
+
 def _validate_account_state(state: Any) -> list[str]:
     blockers: list[str] = []
     if not isinstance(state, dict):
@@ -615,10 +656,33 @@ class FakeExecutionAdapter:
     status_by_cloid: dict[str, dict[str, Any]] = field(default_factory=dict)
     leverage_updates: list[tuple[str, int, bool]] = field(default_factory=list)
     forced_status: IntentStatus | None = None
+    auth_probe_status: IntentStatus | None = None
+    auth_probe_reports: list[ExecutionReport] = field(default_factory=list)
     delay_s: float = 0.0
+    auth_probe_delay_s: float = 0.0
 
     def account_preflight(self) -> list[str]:
         return list(self.preflight_blockers)
+
+    def auth_probe(self, *, intent_id: str, cloid: str) -> ExecutionReport:
+        if self.auth_probe_delay_s:
+            sleep(self.auth_probe_delay_s)
+        status = self.auth_probe_status or IntentStatus.ACKED
+        exchange_status = "auth_probe_ok" if status == IntentStatus.ACKED else status.value
+        payload: dict[str, Any] = {"account": self.account}
+        if status == IntentStatus.REJECTED:
+            payload["error"] = "auth probe rejected"
+        report = ExecutionReport(
+            report_id=deterministic_cloid("fake-auth-probe", intent_id, cloid, len(self.reports)),
+            intent_id=intent_id,
+            cloid=cloid,
+            status=status,
+            exchange_status=exchange_status,
+            exchange_ts_ms=now_ms(),
+            payload=payload,
+        )
+        self.auth_probe_reports.append(report)
+        return report
 
     def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
         if self.delay_s:

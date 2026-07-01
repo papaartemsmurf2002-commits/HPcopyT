@@ -7,7 +7,7 @@ from time import sleep
 import pytest
 
 from hyperliquid_copytrader.cloid import deterministic_cloid
-from hyperliquid_copytrader.config import ExchangeConfig, load_config
+from hyperliquid_copytrader.config import ExchangeConfig, OpsConfig, load_config
 from hyperliquid_copytrader.exchange.hyperliquid import FakeExecutionAdapter
 from hyperliquid_copytrader.models import (
     DesiredState,
@@ -485,7 +485,7 @@ def test_exchange_mode_blocks_stale_follower_reconcile(base_config, store):
     assert store.count("source_events") == 1
     assert store.count("desired_states") == 0
     assert store.count("follower_intents") == 0
-    assert store.count("execution_reports") == 0
+    assert store.count("execution_reports") == 1
     assert adapter.reports == []
 
 
@@ -538,7 +538,7 @@ def test_exchange_place_exception_records_terminal_report_and_safe_mode(base_con
     assert "place_intent raised: placement exploded" in result["reports"][1]["payload"]["error"]
     assert service.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
     assert store.pending_intent_count() == 0
-    assert store.count("execution_reports") == 2
+    assert store.count("execution_reports") == 3
     assert store.runtime_lease(service._runtime_lease_name("run_once")) is None
 
 
@@ -558,7 +558,7 @@ def test_exchange_updates_leverage_before_risk_increasing_open(base_config, stor
     assert adapter.leverage_updates == [("BTC", 2, True)]
     assert result["reports"][0]["exchange_status"] == "leverage_updated"
     assert result["reports"][1]["status"] == "acked"
-    assert store.count("execution_reports") == 2
+    assert store.count("execution_reports") == 3
 
 
 def test_exchange_blocks_order_when_leverage_update_rejects(base_config, store):
@@ -1027,6 +1027,101 @@ def test_testnet_mode_is_env_gated(base_config, store):
     assert service.safe_mode.enabled
 
 
+def test_exchange_preflight_runs_signed_auth_probe_once_per_cooldown(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = FakeExecutionAdapter()
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=adapter,
+    )
+
+    first = service.preflight()
+    second = service.preflight()
+
+    assert first.passed
+    assert second.passed
+    assert [report.exchange_status for report in adapter.auth_probe_reports] == ["auth_probe_ok"]
+    assert store.count("execution_reports") == 1
+    row = store.latest_successful_auth_probe(
+        mode=Mode.TESTNET,
+        account="0xf000000000000000000000000000000000000000",
+        since_ms=now_ms() - config.ops.auth_probe_interval_ms,
+    )
+    assert row is not None
+
+
+def test_exchange_preflight_rejected_auth_probe_blocks_exchange_mode(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = FakeExecutionAdapter(auth_probe_status=IntentStatus.REJECTED)
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=adapter,
+    )
+
+    report = service.preflight()
+
+    assert not report.passed
+    assert any("exchange auth probe failed" in blocker for blocker in report.blockers)
+    assert service.safe_mode.reason == SafeModeReason.TESTNET_BLOCKED
+    assert store.count("execution_reports") == 1
+
+
+def test_exchange_preflight_slow_auth_probe_does_not_seed_cooldown(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+        ops=OpsConfig(exchange_action_timeout_s=Decimal("0.01")),
+    )
+    adapter = FakeExecutionAdapter(auth_probe_delay_s=0.02)
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=adapter,
+    )
+
+    first = service.preflight()
+    second = service.preflight()
+
+    assert not first.passed
+    assert not second.passed
+    assert len(adapter.auth_probe_reports) == 2
+    rows = store.conn.execute(
+        "SELECT exchange_status FROM execution_reports ORDER BY seq DESC LIMIT 2"
+    ).fetchall()
+    assert [row["exchange_status"] for row in rows] == ["auth_probe_timeout", "auth_probe_timeout"]
+    assert store.latest_successful_auth_probe(
+        mode=Mode.TESTNET,
+        account="0xf000000000000000000000000000000000000000",
+        since_ms=now_ms() - config.ops.auth_probe_interval_ms,
+    ) is None
+
+
 def test_testnet_smoke_returns_safe_payload_when_preflight_fails(base_config, store):
     config = replace(base_config, mode=Mode.TESTNET)
     service = CopyTraderService(
@@ -1066,7 +1161,7 @@ def test_testnet_smoke_places_cancels_and_reconciles_when_gated(base_config, sto
     assert result["place"]["status"] == "acked"
     assert result["cancel"]["status"] == "canceled"
     assert result["reconcile"]["source"] == "fake"
-    assert store.count("execution_reports") == 2
+    assert store.count("execution_reports") == 3
 
 
 def test_testnet_smoke_market_data_failure_trips_rest_lag(base_config, store):
@@ -1093,7 +1188,7 @@ def test_testnet_smoke_market_data_failure_trips_rest_lag(base_config, store):
     assert result["safe_mode"]["reason"] == "rest_lag"
     assert "testnet smoke market data load failed: mids down" in result["safe_mode"]["detail"]
     assert store.count("follower_intents") == 0
-    assert store.count("execution_reports") == 0
+    assert store.count("execution_reports") == 1
     assert store.runtime_lease(service._runtime_lease_name("testnet_smoke")) is None
 
 
@@ -1219,7 +1314,7 @@ def test_testnet_smoke_place_exception_records_report_and_skips_cancel(base_conf
     assert result["cancel"] is None
     assert result["reconcile"] is None
     assert service.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
-    assert store.count("execution_reports") == 1
+    assert store.count("execution_reports") == 2
     assert store.pending_intent_count() == 0
 
 
@@ -1245,7 +1340,7 @@ def test_testnet_smoke_reconcile_exception_trips_stale_follower(base_config, sto
     assert result["reconcile"] == {"error": "reconcile down"}
     assert service.safe_mode.reason == SafeModeReason.STALE_FOLLOWER
     assert "testnet smoke follower reconcile failed: reconcile down" in service.safe_mode.detail
-    assert store.count("execution_reports") == 2
+    assert store.count("execution_reports") == 3
     assert store.count("reconcile_snapshots") == 0
 
 

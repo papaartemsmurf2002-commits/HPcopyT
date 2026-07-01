@@ -40,6 +40,7 @@ env value stops the run before source observation, desired-state creation, or ex
 - `HLCT_CIRCUIT_BREAKER_FAILURE_THRESHOLD`: consecutive failures before pausing.
 - `HLCT_CIRCUIT_BREAKER_COOLDOWN_MS`: minimum circuit-breaker cooldown.
 - `HLCT_EXCHANGE_ACTION_TIMEOUT_S`: maximum acceptable exchange action latency.
+- `HLCT_AUTH_PROBE_INTERVAL_MS`: minimum interval between signed no-op auth probes.
 - `HLCT_INFO_TIMEOUT_S`: timeout for `/info` calls.
 - `HLCT_FOLLOWER_ACCOUNT_ADDRESS`: master/subaccount/vault address to query.
 - `HLCT_API_PRIVATE_KEY`: API wallet private key used only for signing; must be a `0x`-prefixed
@@ -81,6 +82,13 @@ value. An empty state usually means `HLCT_FOLLOWER_ACCOUNT_ADDRESS` is an API wa
 otherwise not the real master/subaccount/vault trading account. `agent` and `missing` roles block.
 `vault` and `subAccount` roles require `HLCT_VAULT_ADDRESS` to be set to the same address as the
 follower account; a normal `user` role blocks if a vault address is configured.
+
+After read-only account checks pass in testnet/live, preflight sends a signed Hyperliquid `noop`
+through the SDK unless a recent successful `auth_probe_ok` execution report exists within
+`HLCT_AUTH_PROBE_INTERVAL_MS`. This proves the API signer and vault/subaccount target are accepted
+without placing an order. The probe is lease-protected, timeout-checked, and journaled. Auth-probe
+reports are excluded from trading-action burst and circuit-breaker statistics so a successful
+credential check cannot hide prior order/cancel failures.
 
 `verify` also runs a local DB security audit. A failed `security.passed` means a journal row may
 contain unredacted sensitive material; stop the service, preserve the DB for investigation, rotate
@@ -137,6 +145,7 @@ Required:
 - valid `HLCT_API_PRIVATE_KEY`
 - follower `/info` state with positive margin account value
 - follower `userRole` compatible with `HLCT_VAULT_ADDRESS`
+- successful signed no-op auth probe, or a recent journaled success inside the cooldown
 - nonzero risk caps
 - gross exposure cap large enough for the smoke order and intended portfolio
 - passing preflight
@@ -248,6 +257,10 @@ The rate limiter protects against accidental action bursts even when exchange li
 hit. It uses both process memory and recent SQLite execution reports, so a restart does not reset
 the effective per-minute action count. If it trips, new exchange actions are skipped and safe mode
 explains the retry window.
+
+The signed auth probe is a no-risk exchange action. It is throttled by
+`HLCT_AUTH_PROBE_INTERVAL_MS` and can trip timeout/preflight blockers, but it does not consume the
+local trading-action budget or reset the trading circuit breaker.
 
 The circuit breaker opens after repeated exchange failures. It is seeded from recent SQLite
 execution reports on startup, so a restart does not erase consecutive failures. While open, all new

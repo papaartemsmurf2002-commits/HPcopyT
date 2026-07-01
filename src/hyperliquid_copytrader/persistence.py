@@ -428,6 +428,7 @@ class SQLiteStore:
                   AND exchange_status NOT LIKE 'settled:%'
                   AND exchange_status NOT LIKE 'paper_%'
                   AND exchange_status != 'skipped'
+                  AND intent_id NOT LIKE 'auth-probe:%'
                   AND intent_id NOT LIKE 'cancel:%'
                 """,
                 (since_ms,),
@@ -436,6 +437,30 @@ class SQLiteStore:
             "count": int(row["count"] or 0),
             "oldest_ms": int(row["oldest_ms"] or 0),
         }
+
+    def latest_successful_auth_probe(
+        self,
+        *,
+        mode: Mode,
+        account: str,
+        since_ms: int,
+    ) -> dict[str, Any] | None:
+        intent_id = f"auth-probe:{mode.value}:{account.lower()}"
+        with self.lock:
+            row = self.conn.execute(
+                """
+                SELECT *
+                FROM execution_reports
+                WHERE intent_id = ?
+                  AND status = 'acked'
+                  AND exchange_status = 'auth_probe_ok'
+                  AND created_ms >= ?
+                ORDER BY seq DESC
+                LIMIT 1
+                """,
+                (intent_id, since_ms),
+            ).fetchone()
+        return None if row is None else dict(row)
 
     def consecutive_exchange_failure_stats(self, limit: int = 100) -> dict[str, int]:
         with self.lock:
@@ -447,6 +472,7 @@ class SQLiteStore:
                   AND exchange_status NOT LIKE 'settled:%'
                   AND exchange_status NOT LIKE 'paper_%'
                   AND exchange_status != 'skipped'
+                  AND intent_id NOT LIKE 'auth-probe:%'
                 ORDER BY seq DESC
                 LIMIT ?
                 """,

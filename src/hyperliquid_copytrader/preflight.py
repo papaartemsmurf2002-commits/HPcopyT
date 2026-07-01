@@ -139,6 +139,9 @@ def build_preflight_report(
     if config.ops.exchange_action_timeout_s <= 0:
         blockers.append("exchange action timeout must be positive")
 
+    if config.ops.auth_probe_interval_ms <= 0:
+        blockers.append("auth probe interval must be positive")
+
     if config.ops.info_timeout_s <= 0:
         blockers.append("info timeout must be positive")
 
