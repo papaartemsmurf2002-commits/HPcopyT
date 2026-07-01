@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 
 from hyperliquid_copytrader.cloid import deterministic_cloid
-from hyperliquid_copytrader.config import ExchangeConfig
+from hyperliquid_copytrader.config import ExchangeConfig, OpsConfig
 from hyperliquid_copytrader.exchange.hyperliquid import (
     FakeExecutionAdapter,
     HyperliquidExecutionAdapter,
@@ -52,6 +52,34 @@ class FakeCloid:
     @classmethod
     def from_str(cls, value):
         return ("cloid-object", value)
+
+
+class DeadlineRecordingExchange:
+    def __init__(self, *, fail_order: bool = False):
+        self.expires_after = None
+        self.fail_order = fail_order
+        self.calls: list[tuple[str, Any]] = []
+
+    def noop(self, nonce):
+        self.calls.append(("noop", self.expires_after))
+        return {"status": "ok", "response": {"type": "default"}, "nonce": nonce}
+
+    def order(self, *args, **kwargs):
+        self.calls.append(("order", self.expires_after))
+        if self.fail_order:
+            raise RuntimeError("order rejected by transport")
+        return {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"resting": {"oid": 1}}]}}}
+
+    def cancel_by_cloid(self, *args, **kwargs):
+        self.calls.append(("cancel_by_cloid", self.expires_after))
+        return {"status": "ok", "response": {"type": "cancel", "data": {"statuses": ["success"]}}}
+
+    def update_leverage(self, *args, **kwargs):
+        self.calls.append(("update_leverage", self.expires_after))
+        return {
+            "status": "ok",
+            "response": {"type": "updateLeverage", "data": {"status": "success"}},
+        }
 
 
 class AccountPreflightInfo:
@@ -194,6 +222,26 @@ def make_account_preflight_adapter(
     return adapter
 
 
+def make_deadline_adapter(base_config, exchange: DeadlineRecordingExchange) -> HyperliquidExecutionAdapter:
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+        ops=OpsConfig(
+            exchange_action_timeout_s=Decimal("3"),
+            exchange_expires_after_ms=2_000,
+        ),
+    )
+    adapter = HyperliquidExecutionAdapter(config)
+    adapter._exchange = exchange
+    adapter._load_sdk = lambda: (None, None, None, FakeCloid)
+    return adapter
+
+
 def test_real_adapter_account_preflight_requires_usable_account_state(base_config):
     info = AccountPreflightInfo()
     adapter = make_account_preflight_adapter(base_config, info)
@@ -207,6 +255,53 @@ def test_real_adapter_account_preflight_requires_usable_account_state(base_confi
         ("query_user_abstraction_state", "0xf000000000000000000000000000000000000000"),
         ("query_user_dex_abstraction_state", "0xf000000000000000000000000000000000000000"),
     ]
+
+
+def test_real_adapter_sets_and_restores_expires_after_for_signed_actions(base_config):
+    exchange = DeadlineRecordingExchange()
+    adapter = make_deadline_adapter(base_config, exchange)
+    before = now_ms()
+
+    reports = [
+        adapter.auth_probe(intent_id="auth-probe:testnet:account", cloid="0x" + "1" * 32),
+        adapter.place_intent(pending_intent("0x" + "2" * 32)),
+        adapter.place_limit_order(
+            coin="BTC",
+            side="buy",
+            size=Decimal("0.01"),
+            price=Decimal("50000"),
+            cloid="0x" + "3" * 32,
+        ),
+        adapter.cancel_by_cloid("BTC", "0x" + "4" * 32),
+        adapter.update_leverage("BTC", 2),
+    ]
+    after = now_ms()
+
+    assert exchange.expires_after is None
+    assert [name for name, _ in exchange.calls] == [
+        "noop",
+        "order",
+        "order",
+        "cancel_by_cloid",
+        "update_leverage",
+    ]
+    for (_, deadline), report in zip(exchange.calls, reports):
+        assert before + 2_000 <= deadline <= after + 2_000
+        assert report.payload["expires_after_ms"] == deadline
+        assert report.payload["expires_after_window_ms"] == 2_000
+
+
+def test_real_adapter_restores_expires_after_after_signed_action_exception(base_config):
+    exchange = DeadlineRecordingExchange(fail_order=True)
+    adapter = make_deadline_adapter(base_config, exchange)
+
+    report = adapter.place_intent(pending_intent("0x" + "5" * 32))
+
+    assert exchange.expires_after is None
+    assert report.status == IntentStatus.REJECTED
+    assert "order rejected by transport" in report.payload["error"]
+    assert report.payload["expires_after_ms"] == exchange.calls[0][1]
+    assert report.payload["expires_after_window_ms"] == 2_000
 
 
 def test_real_adapter_account_preflight_rejects_empty_agent_wallet_state(base_config):

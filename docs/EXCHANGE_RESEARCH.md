@@ -291,8 +291,13 @@ Implementation decisions:
 - Clock skew or nonce errors fail closed and tell the operator to fix system time/API wallet use.
 - Manual exchange-side intervention is detected when follower exchange truth no longer matches
   open intents/positions; new risk is paused until manual reconcile clears it.
-- `expiresAfter` can protect against stale actions but stale expiry rejection consumes extra
-  address-based rate limit. Use it selectively for real exchange actions and always journal it.
+- Signed exchange actions use SDK `expires_after` with a fresh deadline of
+  `now_ms + HLCT_EXCHANGE_EXPIRES_AFTER_MS`. The local preflight requires this window to be
+  positive and not greater than `HLCT_EXCHANGE_ACTION_TIMEOUT_S`, so an action that arrives after
+  the local timeout cannot still execute as new risk. The deadline and configured window are
+  journaled in execution report payloads. Official docs note stale `expiresAfter` rejections
+  consume 5x address-based rate limit, so expiry failures still trip the normal exchange error,
+  local rate-limit, and circuit-breaker path.
 
 ## Copy-Trading Semantics
 

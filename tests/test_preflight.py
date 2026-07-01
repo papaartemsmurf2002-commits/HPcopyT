@@ -80,6 +80,24 @@ def test_auth_probe_interval_must_be_positive(base_config):
     assert any("auth probe interval" in blocker for blocker in report.blockers)
 
 
+def test_exchange_expires_after_window_must_be_positive_and_within_action_timeout(base_config):
+    config = replace(base_config, ops=OpsConfig(exchange_expires_after_ms=0))
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any("expires-after window" in blocker for blocker in report.blockers)
+
+    config = replace(
+        base_config,
+        ops=OpsConfig(
+            exchange_action_timeout_s=Decimal("1"),
+            exchange_expires_after_ms=2_000,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any("expires-after window cannot exceed" in blocker for blocker in report.blockers)
+
+
 def test_exchange_credentials_must_be_well_formed(base_config):
     config = replace(
         base_config,

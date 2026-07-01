@@ -1243,6 +1243,7 @@ class CopyTraderService:
                 "max_open_intents": self.config.ops.max_open_intents,
                 "max_exchange_actions_per_minute": self.config.ops.max_exchange_actions_per_minute,
                 "exchange_action_timeout_s": to_jsonable(self.config.ops.exchange_action_timeout_s),
+                "exchange_expires_after_ms": self.config.ops.exchange_expires_after_ms,
                 "auth_probe_interval_ms": self.config.ops.auth_probe_interval_ms,
                 "info_timeout_s": to_jsonable(self.config.ops.info_timeout_s),
                 "gui_token_configured": bool(self.config.ops.gui_token),

@@ -1095,7 +1095,10 @@ def test_exchange_preflight_slow_auth_probe_does_not_seed_cooldown(base_config, 
             api_private_key="0x" + "1" * 64,
             testnet_enable=True,
         ),
-        ops=OpsConfig(exchange_action_timeout_s=Decimal("0.01")),
+        ops=OpsConfig(
+            exchange_action_timeout_s=Decimal("0.01"),
+            exchange_expires_after_ms=1,
+        ),
     )
     adapter = FakeExecutionAdapter(auth_probe_delay_s=0.02)
     service = CopyTraderService(
@@ -1280,7 +1283,11 @@ def test_testnet_smoke_records_timeout_but_still_attempts_cancel(base_config, st
             api_private_key="0x" + "1" * 64,
             testnet_enable=True,
         ),
-        ops=replace(base_config.ops, exchange_action_timeout_s=Decimal("0.001")),
+        ops=replace(
+            base_config.ops,
+            exchange_action_timeout_s=Decimal("0.001"),
+            exchange_expires_after_ms=1,
+        ),
     )
     adapter = FakeExecutionAdapter(delay_s=0.01)
     service = CopyTraderService(config, store=store, info_client=FakeInfoClient(), execution_adapter=adapter)
@@ -1878,7 +1885,11 @@ def test_exchange_slow_action_trips_timeout(base_config, store):
             api_private_key="0x" + "1" * 64,
             testnet_enable=True,
         ),
-        ops=replace(base_config.ops, exchange_action_timeout_s=Decimal("0.001")),
+        ops=replace(
+            base_config.ops,
+            exchange_action_timeout_s=Decimal("0.001"),
+            exchange_expires_after_ms=1,
+        ),
     )
     adapter = FakeExecutionAdapter(delay_s=0.01)
     service = CopyTraderService(config, store=store, info_client=FakeInfoClient(), execution_adapter=adapter)

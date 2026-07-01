@@ -40,6 +40,8 @@ env value stops the run before source observation, desired-state creation, or ex
 - `HLCT_CIRCUIT_BREAKER_FAILURE_THRESHOLD`: consecutive failures before pausing.
 - `HLCT_CIRCUIT_BREAKER_COOLDOWN_MS`: minimum circuit-breaker cooldown.
 - `HLCT_EXCHANGE_ACTION_TIMEOUT_S`: maximum acceptable exchange action latency.
+- `HLCT_EXCHANGE_EXPIRES_AFTER_MS`: signed exchange-action deadline window; must not exceed
+  `HLCT_EXCHANGE_ACTION_TIMEOUT_S`.
 - `HLCT_AUTH_PROBE_INTERVAL_MS`: minimum interval between signed no-op auth probes.
 - `HLCT_INFO_TIMEOUT_S`: timeout for `/info` calls.
 - `HLCT_FOLLOWER_ACCOUNT_ADDRESS`: master/subaccount/vault address to query.
@@ -92,6 +94,13 @@ through the SDK unless a recent successful `auth_probe_ok` execution report exis
 without placing an order. The probe is lease-protected, timeout-checked, and journaled. Auth-probe
 reports are excluded from trading-action burst and circuit-breaker statistics so a successful
 credential check cannot hide prior order/cancel failures.
+
+All signed exchange actions set SDK `expires_after = now_ms + HLCT_EXCHANGE_EXPIRES_AFTER_MS`.
+The service restores the previous SDK value after each call and journals the exact deadline in
+execution reports. Preflight blocks if the window is longer than the local exchange-action timeout,
+because a request that can execute after the local timeout is too stale for deterministic copy
+trading. Hyperliquid documents that stale `expiresAfter` rejections consume extra address-based
+rate limit, so repeated expiry failures are an incident signal, not a retry prompt.
 
 `verify` also runs a local DB security audit. A failed `security.passed` means a journal row may
 contain unredacted sensitive material; stop the service, preserve the DB for investigation, rotate
@@ -266,6 +275,12 @@ explains the retry window.
 The signed auth probe is a no-risk exchange action. It is throttled by
 `HLCT_AUTH_PROBE_INTERVAL_MS` and can trip timeout/preflight blockers, but it does not consume the
 local trading-action budget or reset the trading circuit breaker.
+
+Signed action deadlines are independent of the local runtime timeout. If reports show repeated
+stale `expiresAfter` failures, pause the process, check network latency, verify the machine clock,
+and run manual reconcile. Do not raise `HLCT_EXCHANGE_EXPIRES_AFTER_MS` above
+`HLCT_EXCHANGE_ACTION_TIMEOUT_S`; increase both only after reviewing why exchange actions are too
+slow.
 
 The circuit breaker opens after repeated exchange failures. It is seeded from recent SQLite
 execution reports on startup, so a restart does not erase consecutive failures. While open, all new

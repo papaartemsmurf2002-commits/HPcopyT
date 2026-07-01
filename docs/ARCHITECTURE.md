@@ -143,6 +143,12 @@ The circuit breaker is seeded from recent actual exchange reports on startup. Co
 outcomes before the latest filled/acked/canceled outcome restore the in-memory failure count and can
 reopen the breaker for the configured cooldown.
 
+Signed exchange actions also carry an SDK `expires_after` deadline. The service sets a fresh
+absolute deadline immediately before auth probes, orders, cancels, and leverage updates, restores
+the SDK client afterward, and journals the deadline in the execution report payload. Static
+preflight requires the deadline window to be positive and no longer than the local exchange-action
+timeout.
+
 ## Exchange Adapter
 
 The real adapter delegates signed actions to the official SDK. This avoids hand-rolled signing,

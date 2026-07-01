@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from time import sleep
-from typing import Any, Protocol
+from typing import Any, Iterator, Protocol
 
 from ..cloid import deterministic_cloid, validate_cloid
 from ..config import AppConfig, MAINNET_REST
@@ -165,11 +166,33 @@ class HyperliquidExecutionAdapter:
             return post("/info", {"type": "userDexAbstraction", "user": self.account})
         raise RuntimeError("Hyperliquid SDK Info client does not expose userDexAbstraction")
 
+    @contextmanager
+    def _signed_action_deadline(self) -> Iterator[int]:
+        exchange = self.exchange
+        expires_after_ms = now_ms() + self.config.ops.exchange_expires_after_ms
+        previous = getattr(exchange, "expires_after", None)
+        exchange.expires_after = expires_after_ms
+        try:
+            yield expires_after_ms
+        finally:
+            exchange.expires_after = previous
+
+    def _expires_after_payload(self, expires_after_ms: int) -> dict[str, int]:
+        return {
+            "expires_after_ms": expires_after_ms,
+            "expires_after_window_ms": self.config.ops.exchange_expires_after_ms,
+        }
+
     def auth_probe(self, *, intent_id: str, cloid: str) -> ExecutionReport:
         observed = now_ms()
+        expires_after_ms: int | None = None
         try:
-            response = self.exchange.noop(observed)
+            with self._signed_action_deadline() as expires_after_ms:
+                response = self.exchange.noop(observed)
         except Exception as exc:
+            payload: dict[str, Any] = {"error": str(exc)}
+            if expires_after_ms is not None:
+                payload.update(self._expires_after_payload(expires_after_ms))
             return ExecutionReport(
                 report_id=deterministic_cloid(
                     "auth-probe-report", intent_id, cloid, "exception", str(exc), observed
@@ -179,7 +202,7 @@ class HyperliquidExecutionAdapter:
                 status=IntentStatus.REJECTED,
                 exchange_status="exception",
                 exchange_ts_ms=observed,
-                payload={"error": str(exc)},
+                payload=payload,
             )
         status, exchange_status = classify_auth_probe_response(response)
         return ExecutionReport(
@@ -189,7 +212,7 @@ class HyperliquidExecutionAdapter:
             status=status,
             exchange_status=exchange_status,
             exchange_ts_ms=observed,
-            payload={"response": response},
+            payload={"response": response, **self._expires_after_payload(expires_after_ms)},
         )
 
     def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
@@ -205,17 +228,22 @@ class HyperliquidExecutionAdapter:
             )
         validate_cloid(intent.cloid)
         _, _, _, Cloid = self._load_sdk()
+        expires_after_ms: int | None = None
         try:
-            response = self.exchange.order(
-                intent.coin,
-                is_buy=intent.side == "buy",
-                sz=float(intent.size),
-                limit_px=float(intent.price or Decimal("0")),
-                order_type={"limit": {"tif": "Ioc"}},
-                reduce_only=intent.reduce_only,
-                cloid=Cloid.from_str(intent.cloid),
-            )
+            with self._signed_action_deadline() as expires_after_ms:
+                response = self.exchange.order(
+                    intent.coin,
+                    is_buy=intent.side == "buy",
+                    sz=float(intent.size),
+                    limit_px=float(intent.price or Decimal("0")),
+                    order_type={"limit": {"tif": "Ioc"}},
+                    reduce_only=intent.reduce_only,
+                    cloid=Cloid.from_str(intent.cloid),
+                )
         except Exception as exc:
+            payload: dict[str, Any] = {"error": str(exc)}
+            if expires_after_ms is not None:
+                payload.update(self._expires_after_payload(expires_after_ms))
             return ExecutionReport(
                 report_id=deterministic_cloid("report", intent.intent_id, "exception", str(exc)),
                 intent_id=intent.intent_id,
@@ -223,14 +251,18 @@ class HyperliquidExecutionAdapter:
                 status=IntentStatus.REJECTED,
                 exchange_status="exception",
                 exchange_ts_ms=now_ms(),
-                payload={"error": str(exc)},
+                payload=payload,
             )
         status, exchange_status, filled_size = classify_action_response(
             response,
             expected_size=intent.size,
             action_type="order",
         )
-        payload = {"response": response, "expected_size": intent.size}
+        payload = {
+            "response": response,
+            "expected_size": intent.size,
+            **self._expires_after_payload(expires_after_ms),
+        }
         if filled_size is not None:
             payload["filled_size"] = filled_size
         return ExecutionReport(
@@ -256,17 +288,22 @@ class HyperliquidExecutionAdapter:
     ) -> ExecutionReport:
         validate_cloid(cloid)
         _, _, _, Cloid = self._load_sdk()
+        expires_after_ms: int | None = None
         try:
-            response = self.exchange.order(
-                coin,
-                is_buy=side == "buy",
-                sz=float(size),
-                limit_px=float(price),
-                order_type={"limit": {"tif": tif}},
-                reduce_only=reduce_only,
-                cloid=Cloid.from_str(cloid),
-            )
+            with self._signed_action_deadline() as expires_after_ms:
+                response = self.exchange.order(
+                    coin,
+                    is_buy=side == "buy",
+                    sz=float(size),
+                    limit_px=float(price),
+                    order_type={"limit": {"tif": tif}},
+                    reduce_only=reduce_only,
+                    cloid=Cloid.from_str(cloid),
+                )
         except Exception as exc:
+            payload: dict[str, Any] = {"error": str(exc)}
+            if expires_after_ms is not None:
+                payload.update(self._expires_after_payload(expires_after_ms))
             return ExecutionReport(
                 report_id=deterministic_cloid("limit-report", cloid, "exception", str(exc)),
                 intent_id="limit:" + cloid,
@@ -274,14 +311,19 @@ class HyperliquidExecutionAdapter:
                 status=IntentStatus.REJECTED,
                 exchange_status="exception",
                 exchange_ts_ms=now_ms(),
-                payload={"error": str(exc)},
+                payload=payload,
             )
         status, exchange_status, filled_size = classify_action_response(
             response,
             expected_size=size,
             action_type="order",
         )
-        payload = {"response": response, "tif": tif, "expected_size": size}
+        payload = {
+            "response": response,
+            "tif": tif,
+            "expected_size": size,
+            **self._expires_after_payload(expires_after_ms),
+        }
         if filled_size is not None:
             payload["filled_size"] = filled_size
         return ExecutionReport(
@@ -297,9 +339,14 @@ class HyperliquidExecutionAdapter:
     def cancel_by_cloid(self, coin: str, cloid: str) -> ExecutionReport:
         validate_cloid(cloid)
         _, _, _, Cloid = self._load_sdk()
+        expires_after_ms: int | None = None
         try:
-            response = self.exchange.cancel_by_cloid(coin, Cloid.from_str(cloid))
+            with self._signed_action_deadline() as expires_after_ms:
+                response = self.exchange.cancel_by_cloid(coin, Cloid.from_str(cloid))
         except Exception as exc:
+            payload: dict[str, Any] = {"error": str(exc)}
+            if expires_after_ms is not None:
+                payload.update(self._expires_after_payload(expires_after_ms))
             return ExecutionReport(
                 report_id=deterministic_cloid("cancel-report", cloid, "exception", str(exc)),
                 intent_id="cancel:" + cloid,
@@ -307,7 +354,7 @@ class HyperliquidExecutionAdapter:
                 status=IntentStatus.REJECTED,
                 exchange_status="exception",
                 exchange_ts_ms=now_ms(),
-                payload={"error": str(exc)},
+                payload=payload,
             )
         status, exchange_status, _ = classify_action_response(response, action_type="cancel")
         return ExecutionReport(
@@ -317,7 +364,7 @@ class HyperliquidExecutionAdapter:
             status=status,
             exchange_status=exchange_status,
             exchange_ts_ms=now_ms(),
-            payload={"response": response},
+            payload={"response": response, **self._expires_after_payload(expires_after_ms)},
         )
 
     def order_status(self, cloid_or_oid: str | int) -> dict[str, Any]:
@@ -336,9 +383,19 @@ class HyperliquidExecutionAdapter:
     def update_leverage(self, coin: str, leverage: int, is_cross: bool = True) -> ExecutionReport:
         observed = now_ms()
         cloid = deterministic_cloid("leverage", self.account, coin, leverage, is_cross)
+        expires_after_ms: int | None = None
         try:
-            response = self.exchange.update_leverage(int(leverage), coin, is_cross=is_cross)
+            with self._signed_action_deadline() as expires_after_ms:
+                response = self.exchange.update_leverage(int(leverage), coin, is_cross=is_cross)
         except Exception as exc:
+            payload: dict[str, Any] = {
+                "coin": coin,
+                "leverage": leverage,
+                "is_cross": is_cross,
+                "error": str(exc),
+            }
+            if expires_after_ms is not None:
+                payload.update(self._expires_after_payload(expires_after_ms))
             return ExecutionReport(
                 report_id=deterministic_cloid("leverage-report", cloid, "exception", str(exc), observed),
                 intent_id=f"leverage:{coin}:{leverage}",
@@ -346,7 +403,7 @@ class HyperliquidExecutionAdapter:
                 status=IntentStatus.REJECTED,
                 exchange_status="exception",
                 exchange_ts_ms=observed,
-                payload={"coin": coin, "leverage": leverage, "is_cross": is_cross, "error": str(exc)},
+                payload=payload,
             )
         status, exchange_status = classify_leverage_response(response)
         return ExecutionReport(
@@ -356,7 +413,13 @@ class HyperliquidExecutionAdapter:
             status=status,
             exchange_status=exchange_status,
             exchange_ts_ms=observed,
-            payload={"coin": coin, "leverage": leverage, "is_cross": is_cross, "response": response},
+            payload={
+                "coin": coin,
+                "leverage": leverage,
+                "is_cross": is_cross,
+                "response": response,
+                **self._expires_after_payload(expires_after_ms),
+            },
         )
 
     def reconcile(self) -> ReconcileSnapshot:

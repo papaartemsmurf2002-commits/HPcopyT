@@ -139,6 +139,17 @@ def build_preflight_report(
     if config.ops.exchange_action_timeout_s <= 0:
         blockers.append("exchange action timeout must be positive")
 
+    if config.ops.exchange_expires_after_ms <= 0:
+        blockers.append("exchange expires-after window must be positive")
+
+    exchange_action_timeout_ms = config.ops.exchange_action_timeout_s * Decimal("1000")
+    if (
+        config.ops.exchange_expires_after_ms > 0
+        and config.ops.exchange_action_timeout_s > 0
+        and Decimal(config.ops.exchange_expires_after_ms) > exchange_action_timeout_ms
+    ):
+        blockers.append("exchange expires-after window cannot exceed exchange action timeout")
+
     if config.ops.auth_probe_interval_ms <= 0:
         blockers.append("auth probe interval must be positive")
 
