@@ -7,6 +7,7 @@ from hyperliquid_copytrader.cloid import deterministic_cloid
 from hyperliquid_copytrader.config import ExchangeConfig
 from hyperliquid_copytrader.exchange.hyperliquid import (
     FakeExecutionAdapter,
+    HyperliquidExecutionAdapter,
     classify_action_response,
     classify_leverage_response,
     classify_order_status,
@@ -32,6 +33,25 @@ class ReconcileFailingAdapter(FakeExecutionAdapter):
         raise RuntimeError("post-settlement reconcile down")
 
 
+class RecordingInfo:
+    def __init__(self):
+        self.calls = []
+
+    def query_order_by_oid(self, user, oid):
+        self.calls.append(("oid", user, oid))
+        return {"status": "oid", "oid": oid}
+
+    def query_order_by_cloid(self, user, cloid):
+        self.calls.append(("cloid", user, cloid))
+        return {"status": "cloid", "cloid": cloid}
+
+
+class FakeCloid:
+    @classmethod
+    def from_str(cls, value):
+        return ("cloid-object", value)
+
+
 def pending_intent(cloid: str = "0x11111111111111111111111111111111") -> FollowerIntent:
     return FollowerIntent(
         intent_id="intent-" + cloid[-4:],
@@ -55,6 +75,33 @@ def test_classify_order_status_handles_common_terminal_and_open_shapes():
     assert classify_order_status({"response": {"data": {"statuses": [{"status": "rejected"}]}}})[0] == IntentStatus.REJECTED
     assert classify_order_status({"status": "open"})[0] == IntentStatus.ACKED
     assert classify_order_status({"status": "unknown"})[0] is None
+
+
+def test_real_adapter_order_status_uses_cloid_specific_query(base_config):
+    config = replace(
+        base_config,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+        ),
+    )
+    adapter = HyperliquidExecutionAdapter(config)
+    info = RecordingInfo()
+    adapter._info = info
+    adapter._load_sdk = lambda: (None, None, None, FakeCloid)
+
+    cloid = "0x11111111111111111111111111111111"
+    assert adapter.order_status(cloid) == {
+        "status": "cloid",
+        "cloid": ("cloid-object", cloid),
+    }
+    assert adapter.order_status(12345) == {"status": "oid", "oid": 12345}
+    assert adapter.order_status("67890") == {"status": "oid", "oid": 67890}
+    assert info.calls == [
+        ("cloid", "0xf000000000000000000000000000000000000000", ("cloid-object", cloid)),
+        ("oid", "0xf000000000000000000000000000000000000000", 12345),
+        ("oid", "0xf000000000000000000000000000000000000000", 67890),
+    ]
 
 
 def test_classify_action_response_distinguishes_partial_and_full_fills():

@@ -246,7 +246,17 @@ class HyperliquidExecutionAdapter:
         )
 
     def order_status(self, cloid_or_oid: str | int) -> dict[str, Any]:
-        return self.info.query_order_by_oid(self.account, cloid_or_oid)
+        if isinstance(cloid_or_oid, int):
+            return self.info.query_order_by_oid(self.account, cloid_or_oid)
+        value = str(cloid_or_oid)
+        if value.isdecimal():
+            return self.info.query_order_by_oid(self.account, int(value))
+        validate_cloid(value)
+        _, _, _, Cloid = self._load_sdk()
+        query_by_cloid = getattr(self.info, "query_order_by_cloid", None)
+        if callable(query_by_cloid):
+            return query_by_cloid(self.account, Cloid.from_str(value))
+        return self.info.query_order_by_oid(self.account, value)
 
     def update_leverage(self, coin: str, leverage: int, is_cross: bool = True) -> ExecutionReport:
         observed = now_ms()

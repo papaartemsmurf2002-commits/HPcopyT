@@ -190,6 +190,8 @@ Official docs:
   `0x1234567890abcdef1234567890abcdef`.
 - `orderStatus` accepts either an oid or a 16-byte hex cloid.
 - The SDK supports `cancel_by_cloid`.
+- The SDK exposes both `query_order_by_oid` and `query_order_by_cloid`; cloid settlement lookups
+  should use the cloid-specific helper where available.
 
 Implementation decisions:
 
@@ -197,6 +199,8 @@ Implementation decisions:
   `(source event key, mode, follower address, coin, side, normalized size, reduce_only, strategy version)`.
 - Cloids are 16-byte BLAKE2s digests rendered as lowercase `0x` + 32 hex chars.
 - On restart, the DB stores the intent-to-cloid mapping so retry/reconcile is idempotent.
+- Pending-intent settlement validates cloids and queries order status with SDK `Cloid.from_str`
+  through `query_order_by_cloid`; numeric oids still use `query_order_by_oid`.
 - If a cloid already exists with incompatible desired order fields, pause new risk and require
   manual reconcile.
 
