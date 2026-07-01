@@ -7,8 +7,9 @@ The system copies target exposure as deterministic best effort. It does not atte
 fill-by-fill replication.
 
 Preflight owns static fail-closed validation: malformed environment values, address formats, API
-key shape, risk caps, slippage bounds, GUI bind/token safety, runtime lease settings, and
-exchange-mode gates are checked before testnet or live actions can proceed.
+key shape/loadability, signer/source/vault collisions, vault action-target alignment, risk caps,
+slippage bounds, GUI bind/token safety, runtime lease settings, and exchange-mode gates are checked
+before testnet or live actions can proceed.
 
 ## Components
 
@@ -146,6 +147,12 @@ reopen the breaker for the configured cooldown.
 
 The real adapter delegates signed actions to the official SDK. This avoids hand-rolled signing,
 nonce, msgpack ordering, and trailing-zero bugs called out in official docs.
+
+Static exchange preflight derives the signer address from the configured private key. It blocks a
+signer that is the observed source wallet, blocks a signer that is the configured vault/subaccount
+action address, and warns when the signer is the follower main wallet instead of an approved API
+wallet. If `HLCT_VAULT_ADDRESS` is set, it must equal `HLCT_FOLLOWER_ACCOUNT_ADDRESS` so SDK
+actions and `/info` reconciliation refer to the same account.
 
 The adapter supports:
 

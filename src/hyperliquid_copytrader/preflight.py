@@ -43,6 +43,25 @@ def _valid_private_key(value: str) -> bool:
     return bool(PRIVATE_KEY_RE.fullmatch(value or ""))
 
 
+def _zero_private_key(value: str) -> bool:
+    return bool(value and value.lower() == "0x" + "0" * 64)
+
+
+def _same_address(left: str, right: str) -> bool:
+    return bool(left and right and left.strip().lower() == right.strip().lower())
+
+
+def _derive_private_key_address(private_key: str) -> tuple[str | None, str | None]:
+    try:
+        from eth_account import Account
+    except Exception as exc:  # pragma: no cover - dependency/environment path
+        return None, f"eth_account is not importable: {exc}"
+    try:
+        return Account.from_key(private_key).address.lower(), None
+    except Exception as exc:
+        return None, str(exc)
+
+
 def _is_loopback_host(host: str) -> bool:
     lowered = (host or "").strip().lower()
     if lowered in {"localhost", "127.0.0.1", "::1"}:
@@ -136,18 +155,57 @@ def build_preflight_report(
         blockers.append("non-loopback GUI host requires HLCT_GUI_TOKEN")
 
     if config.mode in {Mode.TESTNET, Mode.LIVE}:
+        follower_address_valid = _valid_address(config.exchange.follower_account_address)
+        source_address_valid = _valid_address(config.source_wallet)
+        vault_address_valid = _valid_address(config.exchange.vault_address)
         if not _valid_address(config.exchange.follower_account_address):
             blockers.append("follower account address is required for exchange modes")
-        elif config.exchange.follower_account_address == config.source_wallet:
+        elif _same_address(config.exchange.follower_account_address, config.source_wallet):
             blockers.append("follower account must not be the source wallet")
         if not config.exchange.api_private_key:
             blockers.append("api private key is required for exchange modes")
         elif not _valid_private_key(config.exchange.api_private_key):
             blockers.append("api private key must be a 0x-prefixed 32-byte hex value")
+        elif _zero_private_key(config.exchange.api_private_key):
+            blockers.append("api private key cannot be all zeroes")
+        else:
+            signer_address, signer_error = _derive_private_key_address(
+                config.exchange.api_private_key
+            )
+            if signer_error:
+                blockers.append(f"api private key could not be loaded: {signer_error}")
+            elif source_address_valid and _same_address(signer_address or "", config.source_wallet):
+                blockers.append("api signer wallet must not be the source wallet")
+            elif vault_address_valid and _same_address(
+                signer_address or "", config.exchange.vault_address
+            ):
+                blockers.append(
+                    "api signer wallet must not be the configured vault/subaccount address"
+                )
+            elif follower_address_valid and _same_address(
+                signer_address or "", config.exchange.follower_account_address
+            ):
+                warnings.append(
+                    "api signer address equals follower account; prefer an approved API wallet "
+                    "over the main wallet private key"
+                )
         if config.exchange.api_private_key and config.exchange.api_private_key == "changeme":
             blockers.append("api private key cannot be the example value")
-        if config.exchange.vault_address and not _valid_address(config.exchange.vault_address):
-            blockers.append("vault address must be a 42-character hex address when configured")
+        if config.exchange.vault_address:
+            if not vault_address_valid:
+                blockers.append("vault address must be a 42-character hex address when configured")
+            elif source_address_valid and _same_address(
+                config.exchange.vault_address, config.source_wallet
+            ):
+                blockers.append("vault address must not be the source wallet")
+            elif follower_address_valid and not _same_address(
+                config.exchange.vault_address,
+                config.exchange.follower_account_address,
+            ):
+                blockers.append(
+                    "vault address must match follower account address so signed actions and "
+                    "reconcile query the same account"
+                )
         if config.risk.max_notional_usd < Decimal("10"):
             blockers.append("exchange modes require max notional cap of at least $10")
         if config.risk.max_gross_exposure_usd < Decimal("10"):

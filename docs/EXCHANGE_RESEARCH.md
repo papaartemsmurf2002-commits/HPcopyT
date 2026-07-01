@@ -101,6 +101,11 @@ Account-state decision:
   unless explicitly allowed later.
 - Always query the master/subaccount/vault address for state. API wallets sign actions but are
   not the account address for state queries.
+- If a vault/subaccount action address is configured, use the same address for follower
+  reconciliation. Otherwise signed actions and `/info` truth can refer to different accounts.
+- Static preflight derives the signing address from the configured private key. It blocks source
+  wallet signer collisions, vault/subaccount signer collisions, and unusable key scalars before any
+  SDK call.
 
 ## WebSocket Usage
 

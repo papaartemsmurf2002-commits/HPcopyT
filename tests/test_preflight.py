@@ -8,6 +8,10 @@ from hyperliquid_copytrader.models import Mode
 from hyperliquid_copytrader.preflight import build_preflight_report
 
 
+PRIVATE_KEY_1 = "0x" + "1" * 64
+PRIVATE_KEY_1_ADDRESS = "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+
+
 def test_live_is_blocked_by_default(base_config):
     config = replace(base_config, mode=Mode.LIVE)
     report = build_preflight_report(config)
@@ -92,13 +96,112 @@ def test_exchange_modes_reject_follower_equal_to_source(base_config):
         mode=Mode.TESTNET,
         exchange=ExchangeConfig(
             follower_account_address=base_config.source_wallet,
-            api_private_key="0x" + "1" * 64,
+            api_private_key=PRIVATE_KEY_1,
             testnet_enable=True,
         ),
     )
     report = build_preflight_report(config)
     assert not report.passed
     assert "follower account must not be the source wallet" in report.blockers
+
+
+def test_exchange_modes_reject_api_signer_equal_to_source_wallet(base_config):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        source_wallet=PRIVATE_KEY_1_ADDRESS,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key=PRIVATE_KEY_1,
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert "api signer wallet must not be the source wallet" in report.blockers
+
+
+def test_exchange_modes_warn_when_signer_is_follower_main_wallet(base_config):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address=PRIVATE_KEY_1_ADDRESS,
+            api_private_key=PRIVATE_KEY_1,
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert report.passed
+    assert any("prefer an approved API wallet" in warning for warning in report.warnings)
+
+
+def test_exchange_modes_reject_vault_target_mismatch(base_config):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key=PRIVATE_KEY_1,
+            vault_address="0xf111111111111111111111111111111111111111",
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any(
+        "vault address must match follower account address" in blocker
+        for blocker in report.blockers
+    )
+
+
+def test_exchange_modes_reject_api_signer_equal_to_vault_target(base_config):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address=PRIVATE_KEY_1_ADDRESS,
+            api_private_key=PRIVATE_KEY_1,
+            vault_address=PRIVATE_KEY_1_ADDRESS,
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any(
+        "api signer wallet must not be the configured vault" in blocker
+        for blocker in report.blockers
+    )
+
+
+def test_exchange_modes_reject_all_zero_private_key_placeholder(base_config):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "0" * 64,
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert "api private key cannot be all zeroes" in report.blockers
+
+
+def test_exchange_modes_reject_unloadable_private_key_scalar(base_config):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "f" * 64,
+            testnet_enable=True,
+        ),
+    )
+    report = build_preflight_report(config)
+    assert not report.passed
+    assert any("api private key could not be loaded" in blocker for blocker in report.blockers)
 
 
 def test_gui_port_must_be_valid(base_config):

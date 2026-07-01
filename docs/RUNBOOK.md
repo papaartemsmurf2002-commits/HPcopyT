@@ -45,7 +45,8 @@ env value stops the run before source observation, desired-state creation, or ex
 - `HLCT_API_PRIVATE_KEY`: API wallet private key used only for signing; must be a `0x`-prefixed
   32-byte hex value in exchange modes.
 - `HLCT_VAULT_ADDRESS`: optional vault/subaccount action address; must be a 42-character hex
-  address when configured.
+  address when configured. If set, it must match `HLCT_FOLLOWER_ACCOUNT_ADDRESS` so signed actions
+  and reconciliation target the same account.
 - `HLCT_TESTNET_ENABLE`: must be true for testnet.
 - `HLCT_LIVE_ENABLE`: must be true for live.
 - `HLCT_CONFIRM_MAINNET_LIVE`: second explicit mainnet live confirmation.
@@ -67,8 +68,11 @@ Live should fail by default. Do not bypass preflight errors; fix the blocker bef
 preflight blocker stops run cycles in every mode, including shadow and paper, so invalid config
 cannot journal misleading desired states or paper fills.
 
-Preflight rejects malformed exchange credentials, invalid GUI ports, and unsafe slippage settings
-before any exchange-mode action can run.
+Preflight rejects malformed exchange credentials, unusable private-key scalars, source-wallet
+signer keys, vault/subaccount signer collisions, vault/query target mismatches, invalid GUI ports,
+and unsafe slippage settings before any exchange-mode action can run. If the signer address equals
+the follower main account, preflight warns because an approved API wallet is safer than running the
+bot with the main wallet private key.
 
 `verify` also runs a local DB security audit. A failed `security.passed` means a journal row may
 contain unredacted sensitive material; stop the service, preserve the DB for investigation, rotate
@@ -151,6 +155,8 @@ Mainnet live requires all of:
 - nonzero max notional and max leverage caps
 - nonzero gross exposure cap
 - source and follower accounts are different
+- API signer is not the source wallet and is not the configured vault/subaccount action address
+- if `HLCT_VAULT_ADDRESS` is configured, it matches the follower account used for reconciliation
 - account preflight passes
 
 Live remains blocked by default. Any safe-mode transition blocks new risk until manual reconcile
