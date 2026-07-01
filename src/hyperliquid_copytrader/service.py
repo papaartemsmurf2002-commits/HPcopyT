@@ -236,8 +236,6 @@ class CopyTraderService:
             asset_meta=asset_meta,
             mids=snapshot.mids,
         )
-        if not result.blockers:
-            self.store.append_desired_state(result.desired_state)
         for blocker in result.blockers:
             if "allowlist" in blocker or "metadata" in blocker:
                 self.safe_mode.trip(SafeModeReason.UNSUPPORTED_SYMBOL, blocker)
@@ -263,6 +261,9 @@ class CopyTraderService:
             flip_detail = self._exchange_cycle_flip_risk(result.intents)
             if flip_detail:
                 self.safe_mode.trip(SafeModeReason.RAPID_FLIP, flip_detail)
+
+        if not result.blockers and not self.safe_mode.enabled:
+            self.store.append_desired_state(result.desired_state)
 
         reports = []
         projected_positions = dict(follower_positions)

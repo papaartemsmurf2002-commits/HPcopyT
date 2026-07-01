@@ -275,6 +275,25 @@ def test_paper_mode_blocks_when_portfolio_gross_cap_is_exceeded(base_config, sto
     assert store.count("desired_states") == 0
 
 
+def test_cycle_guard_block_does_not_promote_desired_baseline(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.PAPER,
+        ops=replace(base_config.ops, max_new_intents_per_cycle=1),
+    )
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=add_eth_position(FakeInfoClient()),
+    )
+    result = service.run_once()
+    assert len(result["intents"]) == 2
+    assert service.safe_mode.reason == SafeModeReason.RISK_LIMIT
+    assert {report["exchange_status"] for report in result["reports"]} == {"blocked:risk_limit"}
+    assert service.paper.positions == {}
+    assert store.count("desired_states") == 0
+
+
 def test_shadow_mode_trips_stale_source_when_reconcile_exceeds_threshold(base_config, store):
     risk = replace(base_config.risk, stale_source_ms=1)
     config = replace(base_config, risk=risk)
@@ -1458,6 +1477,7 @@ def test_exchange_mode_blocks_same_cycle_close_and_reopen(base_config, store):
     assert len(result["intents"]) == 2
     assert {report["status"] for report in result["reports"]} == {"skipped"}
     assert adapter.reports == []
+    assert store.count("desired_states") == 1
 
 
 def test_kill_switch_blocks_paper_execution(base_config, store, tmp_path):
@@ -1469,6 +1489,30 @@ def test_kill_switch_blocks_paper_execution(base_config, store, tmp_path):
     assert service.safe_mode.reason.value == "operator_kill_switch"
     assert result["reports"][0]["exchange_status"] == "blocked:operator_kill_switch"
     assert service.paper.positions == {}
+    assert store.count("desired_states") == 0
+
+
+def test_kill_switch_does_not_promote_exchange_desired_baseline(base_config, store, tmp_path):
+    kill = tmp_path / "KILL_SWITCH"
+    kill.write_text("stop", encoding="utf-8")
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        ops=replace(base_config.ops, kill_switch_path=kill),
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = FakeExecutionAdapter()
+    service = CopyTraderService(config, store=store, info_client=FakeInfoClient(), execution_adapter=adapter)
+    result = service.run_once()
+    assert service.safe_mode.reason == SafeModeReason.OPERATOR_KILL_SWITCH
+    assert result["reports"][0]["exchange_status"] == "blocked:operator_kill_switch"
+    assert adapter.reports == []
+    assert store.count("desired_states") == 0
+    assert store.latest_desired_positions(Mode.TESTNET) is None
 
 
 def test_exchange_runtime_rate_limiter_blocks_burst(base_config, store):

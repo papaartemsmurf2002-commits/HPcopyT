@@ -37,8 +37,11 @@ exchange-mode gates are checked before testnet or live actions can proceed.
 3. Copy engine converts source positions into follower desired positions using the configured
    multiplier/offline equity-ratio override, allowlist, per-symbol notional cap, portfolio gross exposure cap,
    leverage cap, min size, and slippage.
-4. Plans with blockers, including missing metadata or missing mid prices needed for follower
-   deltas, do not become the latest desired-state baseline.
+4. Plans with blockers, active safe mode, kill-switch/cycle-guard failures, rapid-flip blockers,
+   missing metadata, or missing mid prices needed for follower deltas do not become the latest
+   desired-state baseline. The run result can still return computed desired state and intents for
+   diagnosis, but exchange-mode reconcile continues to compare follower truth against the last
+   unblocked baseline.
 5. Follower intents receive deterministic 128-bit cloids.
 6. Shadow mode journals intents only.
 7. The final execution guard checks kill switch, idempotency, allowlist, metadata, per-symbol and
