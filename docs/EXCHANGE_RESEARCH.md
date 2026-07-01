@@ -78,6 +78,9 @@ Required request types:
 - `openOrders` or `frontendOpenOrders`: open orders for source/follower reconciliation.
 - Open-order side values can appear as SDK `B`/`A` literals; normalize `B` to `buy` and `A` to
   `sell` before comparing exchange truth with journaled intent details.
+- REST reconcile rows are append-only even when the source state is unchanged. Planner identity is
+  derived from timestamp-free source exposure fingerprints, not from the unique poll event key, so
+  duplicate polls do not create new desired-state or cloid identities by themselves.
 - `userFills` or `userFillsByTime`: fill backfill after websocket gaps and on startup.
 - `orderStatus`: lookup by oid or cloid after placing/canceling.
 - `userRateLimit`: preflight and diagnostics.

@@ -188,6 +188,8 @@ hl-copytrader settle-pending --mode testnet
 
 4. Run `hl-copytrader verify`.
 5. Inspect `source_events`, `follower_intents`, `execution_reports`, and `reconcile_snapshots`.
+   Repeated REST source polls should have distinct event keys but stable `planning_key` values when
+   the source exposure is unchanged.
 6. Verify exchange truth directly on Hyperliquid if needed.
 7. Resume only after the blocker is understood and the follower state is intentional. In exchange
    modes, resume is guarded: preflight must pass, no pending intents may remain, the runtime lease

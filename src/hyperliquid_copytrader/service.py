@@ -228,7 +228,7 @@ class CopyTraderService:
             self.config.mode,
             follower_account=self.config.exchange.follower_account_address,
         )
-        source_event_key = self.store.recent("source_events", 1)[0]["idempotency_key"]
+        source_event_key = snapshot.planning_key
         result = engine.plan(
             source_event_key=source_event_key,
             source_positions=snapshot.positions,

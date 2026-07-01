@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from decimal import Decimal
 
 import pytest
@@ -77,6 +78,24 @@ def test_parse_open_orders_normalizes_hyperliquid_side_literals():
         ("SOL", "buy", Decimal("1"), Decimal("150")),
     ]
     assert orders[2].reduce_only is True
+
+
+def test_reconcile_records_stable_state_keys_for_identical_source_state(store, monkeypatch):
+    observed_ticks = iter([1_000_000, 1_000_250])
+    monkeypatch.setattr("hyperliquid_copytrader.observer.now_ms", lambda: next(observed_ticks))
+    observer, _ = make_observer(store)
+
+    first = observer.reconcile_once()
+    second = observer.reconcile_once()
+
+    assert first.state_key == second.state_key
+    assert first.planning_key == second.planning_key
+    assert store.count("source_events") == 2
+    rows = store.recent("source_events", 2)
+    assert rows[0]["idempotency_key"] != rows[1]["idempotency_key"]
+    payloads = [json.loads(row["payload_json"])["payload"] for row in rows]
+    assert {payload["state_key"] for payload in payloads} == {first.state_key}
+    assert {payload["planning_key"] for payload in payloads} == {first.planning_key}
 
 
 def test_normalize_ws_message_accepts_matching_explicit_user():

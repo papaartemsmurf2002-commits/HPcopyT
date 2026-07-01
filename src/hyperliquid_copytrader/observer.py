@@ -48,6 +48,8 @@ class SourceSnapshot:
     open_orders: list[OpenOrder]
     mids: dict[str, Decimal]
     observed_ms: int
+    state_key: str
+    planning_key: str
     raw_state: dict[str, Any]
 
 
@@ -107,6 +109,66 @@ def parse_open_orders(payload: list[dict[str, Any]] | dict[str, Any], observed_m
             )
         )
     return orders
+
+
+def source_state_key(
+    source_wallet: str,
+    positions: dict[str, Position],
+    open_orders: list[OpenOrder],
+) -> str:
+    return deterministic_cloid(
+        "source-state",
+        source_wallet.lower(),
+        _stable_positions(positions),
+        _stable_open_orders(open_orders),
+    )
+
+
+def source_planning_key(source_wallet: str, positions: dict[str, Position]) -> str:
+    return deterministic_cloid(
+        "source-planning",
+        source_wallet.lower(),
+        _stable_positions(positions),
+    )
+
+
+def _stable_positions(positions: dict[str, Position]) -> dict[str, dict[str, Any]]:
+    return {
+        coin.upper(): {
+            "coin": position.coin.upper(),
+            "size": position.size,
+            "entry_px": position.entry_px,
+            "leverage": position.leverage,
+        }
+        for coin, position in sorted(positions.items())
+    }
+
+
+def _stable_open_orders(open_orders: list[OpenOrder]) -> list[dict[str, Any]]:
+    orders = [
+        {
+            "coin": order.coin.upper(),
+            "side": order.side.lower(),
+            "size": order.size,
+            "price": order.price,
+            "oid": order.oid,
+            "cloid": order.cloid.lower() if order.cloid else None,
+            "reduce_only": order.reduce_only,
+        }
+        for order in open_orders
+    ]
+    return sorted(
+        orders,
+        key=lambda order: (
+            order["coin"],
+            order["side"],
+            str(order["size"]),
+            str(order["price"]),
+            order["oid"] if order["oid"] is not None else -1,
+            order["cloid"] or "",
+            order["reduce_only"],
+        ),
+    )
 
 
 def _normalize_order_side(side_raw: Any, is_buy: Any = None) -> str:
@@ -221,13 +283,21 @@ class SourceObserver:
         mids = {str(k).upper(): Decimal(str(v)) for k, v in dict(mids_raw).items()}
         positions = parse_clearinghouse_positions(state, observed)
         orders = parse_open_orders(open_orders, observed)
+        state_key = source_state_key(self.source_wallet, positions, orders)
+        planning_key = source_planning_key(self.source_wallet, positions)
         event = SourceEvent(
             idempotency_key=deterministic_cloid("source-reconcile", self.source_wallet, observed, positions, orders),
             event_type=SourceEventType.RECONCILE,
             source_wallet=self.source_wallet,
             exchange_ts_ms=observed,
             observed_ts_ms=observed,
-            payload={"positions": positions, "open_orders": orders, "mids": mids_raw},
+            payload={
+                "positions": positions,
+                "open_orders": orders,
+                "mids": mids_raw,
+                "state_key": state_key,
+                "planning_key": planning_key,
+            },
         )
         self.store.append_source_event(event)
         return SourceSnapshot(
@@ -235,6 +305,8 @@ class SourceObserver:
             open_orders=orders,
             mids=mids,
             observed_ms=observed,
+            state_key=state_key,
+            planning_key=planning_key,
             raw_state={"clearinghouseState": state, "openOrders": open_orders, "allMids": mids_raw},
         )
 

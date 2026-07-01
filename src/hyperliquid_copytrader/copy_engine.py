@@ -148,7 +148,11 @@ class CopyEngine:
             source_positions, asset_meta=asset_meta, mids=mids
         )
         state_id = deterministic_cloid(
-            "desired", source_event_key, self.mode.value, self.follower_account, target_positions
+            "desired",
+            source_event_key,
+            self.mode.value,
+            self.follower_account,
+            self._stable_target_positions(target_positions),
         )
         desired = DesiredState(
             state_id=state_id,
@@ -180,6 +184,18 @@ class CopyEngine:
                     blockers.append(f"{coin} missing positive mid price for follower delta")
             intents.extend(coin_intents)
         return CopyResult(desired_state=desired, intents=intents, blockers=blockers)
+
+    @staticmethod
+    def _stable_target_positions(positions: dict[str, Position]) -> dict[str, dict[str, object]]:
+        return {
+            coin.upper(): {
+                "coin": position.coin.upper(),
+                "size": position.size,
+                "entry_px": position.entry_px,
+                "leverage": position.leverage,
+            }
+            for coin, position in sorted(positions.items())
+        }
 
     def _plan_coin(
         self,

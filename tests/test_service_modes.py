@@ -152,6 +152,27 @@ def test_shadow_mode_observes_and_emits_intents_without_execution(base_config, s
     assert store.count("execution_reports") == 0
 
 
+def test_shadow_mode_reuses_planning_identity_for_identical_reconciles(base_config, store, monkeypatch):
+    counter = {"ticks": 0}
+
+    def increasing_now_ms():
+        counter["ticks"] += 1
+        return now_ms() + counter["ticks"]
+
+    monkeypatch.setattr("hyperliquid_copytrader.observer.now_ms", increasing_now_ms)
+    service = CopyTraderService(base_config, store=store, info_client=FakeInfoClient())
+
+    first = service.run_once()
+    second = service.run_once()
+
+    assert store.count("source_events") == 2
+    assert first["desired_state"]["state_id"] == second["desired_state"]["state_id"]
+    assert first["intents"][0]["source_event_key"] == second["intents"][0]["source_event_key"]
+    assert first["intents"][0]["cloid"] == second["intents"][0]["cloid"]
+    assert store.count("desired_states") == 1
+    assert store.count("follower_intents") == 1
+
+
 def test_shadow_mode_preflight_blocker_stops_before_observation(base_config, store):
     config = replace(
         base_config,
