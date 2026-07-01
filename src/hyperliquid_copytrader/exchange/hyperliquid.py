@@ -324,6 +324,8 @@ def classify_action_response(
                     return IntentStatus.ACKED, "no_fill", filled_size
                 if filled_size < expected_size:
                     return IntentStatus.ACKED, "partial_fill", filled_size
+                if filled_size > expected_size:
+                    return IntentStatus.ACKED, "overfill", filled_size
             return IntentStatus.FILLED, "filled", filled_size
         if _statuses_have_key(statuses, "resting"):
             return IntentStatus.ACKED, "resting", None
@@ -341,6 +343,8 @@ def classify_action_response(
             return IntentStatus.ACKED, "no_fill", filled_size
         if filled_size < expected_size:
             return IntentStatus.ACKED, "partial_fill", filled_size
+        if filled_size > expected_size:
+            return IntentStatus.ACKED, "overfill", filled_size
     text = str(response).lower()
     if "error" in text or "rejected" in text:
         return IntentStatus.REJECTED, "rejected", filled_size

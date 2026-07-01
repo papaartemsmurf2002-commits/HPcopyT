@@ -215,7 +215,9 @@ statuses remain pending and keep safe mode active.
 Exchange ACKs are not treated as fills. A submitted order that is merely acknowledged, open, no-fill,
 or partially filled remains pending and blocks further exchange risk until `settle-pending` or a
 manual reconcile proves terminal exchange truth. Partial fills trip `partial_fill` with the observed
-filled size in the execution-report payload.
+filled size in the execution-report payload. Reported fills larger than the requested size trip
+`ambiguous_exchange_response`; do not trust local projected state until follower reconcile confirms
+actual exposure.
 
 Exchange modes treat follower exchange truth as operator-owned unless it matches the latest
 journaled desired state and known pending cloids. If the follower account has positions before any

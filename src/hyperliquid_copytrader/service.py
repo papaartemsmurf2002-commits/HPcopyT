@@ -563,6 +563,15 @@ class CopyTraderService:
             filled = Decimal(str(report.payload.get("filled_size", "0")))
             self.shield.partial_fill(expected, filled, report.cloid)
             return
+        if report.exchange_status == "overfill":
+            expected = Decimal(str(report.payload.get("expected_size", "0")))
+            filled = Decimal(str(report.payload.get("filled_size", "0")))
+            self.safe_mode.trip(
+                SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE,
+                f"{report.cloid} reported filled size {filled} greater than expected {expected}; "
+                "reconcile follower truth before new risk",
+            )
+            return
         self.safe_mode.trip(
             SafeModeReason.RESTART_MID_FILL,
             f"{report.cloid} acknowledged but not terminal; settle pending or reconcile before new risk",

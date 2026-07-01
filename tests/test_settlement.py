@@ -124,6 +124,15 @@ def test_classify_action_response_distinguishes_partial_and_full_fills():
     full = {"response": {"data": {"statuses": [{"filled": {"totalSz": "0.01"}}]}}}
     assert classify_action_response(full, expected_size=Decimal("0.01"))[0] == IntentStatus.FILLED
 
+    overfill = {"response": {"data": {"statuses": [{"filled": {"totalSz": "0.02"}}]}}}
+    status, exchange_status, filled = classify_action_response(
+        overfill,
+        expected_size=Decimal("0.01"),
+    )
+    assert status == IntentStatus.ACKED
+    assert exchange_status == "overfill"
+    assert filled == Decimal("0.02")
+
     no_fill = {"response": {"data": {"statuses": [{"filled": {"totalSz": "0"}}]}}}
     status, exchange_status, filled = classify_action_response(
         no_fill,

@@ -110,6 +110,26 @@ class PartialFillAdapter(FakeExecutionAdapter):
         return report
 
 
+class OverfillAdapter(FakeExecutionAdapter):
+    def place_intent(self, intent: FollowerIntent) -> ExecutionReport:
+        report = ExecutionReport(
+            report_id=deterministic_cloid("overfill-report", intent.intent_id, len(self.reports)),
+            intent_id=intent.intent_id,
+            cloid=intent.cloid,
+            status=IntentStatus.ACKED,
+            exchange_status="overfill",
+            exchange_ts_ms=now_ms(),
+            payload={
+                "intent": intent,
+                "expected_size": intent.size,
+                "filled_size": intent.size + Decimal("0.001"),
+            },
+        )
+        self.reports.append(report)
+        self.status_by_cloid[intent.cloid] = {"status": "open", "order": {"cloid": intent.cloid}}
+        return report
+
+
 def append_desired(store, *, mode=Mode.TESTNET, btc_size=Decimal("0.005")):
     desired = DesiredState(
         state_id=deterministic_cloid("desired-test", mode.value, btc_size, now_ms()),
@@ -1484,6 +1504,33 @@ def test_exchange_partial_fill_pauses_before_second_same_cycle_intent(base_confi
     assert result["reports"][1]["exchange_status"] == "partial_fill"
     assert result["reports"][2]["exchange_status"] == "blocked:partial_fill"
     assert service.safe_mode.reason == SafeModeReason.PARTIAL_FILL
+    assert store.pending_intent_count() == 1
+
+
+def test_exchange_overfill_pauses_before_second_same_cycle_intent(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = OverfillAdapter()
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=add_eth_position(FakeInfoClient()),
+        execution_adapter=adapter,
+    )
+    result = service.run_once()
+    assert len(result["intents"]) == 2
+    assert result["reports"][0]["exchange_status"] == "leverage_updated"
+    assert result["reports"][1]["exchange_status"] == "overfill"
+    assert result["reports"][2]["exchange_status"] == "blocked:ambiguous_exchange_response"
+    assert service.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
+    assert "greater than expected" in service.safe_mode.detail
     assert store.pending_intent_count() == 1
 
 
