@@ -109,6 +109,7 @@ class HyperliquidExecutionAdapter:
             state = self.info.user_state(self.account)
             open_orders = self.info.open_orders(self.account)
             rate_limit = self._user_rate_limit()
+            role = self._user_role()
         except Exception as exc:
             blockers.append(f"Hyperliquid account query failed: {exc}")
             return blockers
@@ -116,9 +117,19 @@ class HyperliquidExecutionAdapter:
         if not isinstance(open_orders, list):
             blockers.append("Hyperliquid open-orders query returned non-list response")
         blockers.extend(_validate_user_rate_limit(rate_limit))
+        blockers.extend(_validate_account_role(role, self.config.exchange.vault_address))
         if self.config.mode.value == "live" and self.base_url != MAINNET_REST:
             blockers.append("live mode must use mainnet REST URL")
         return blockers
+
+    def _user_role(self) -> Any:
+        user_role = getattr(self.info, "user_role", None)
+        if callable(user_role):
+            return user_role(self.account)
+        post = getattr(self.info, "post", None)
+        if callable(post):
+            return post("/info", {"type": "userRole", "user": self.account})
+        raise RuntimeError("Hyperliquid SDK Info client does not expose userRole")
 
     def _user_rate_limit(self) -> Any:
         user_rate_limit = getattr(self.info, "user_rate_limit", None)
@@ -413,6 +424,44 @@ def _validate_user_rate_limit(rate_limit: Any) -> list[str]:
     if rate_limit is None:
         return ["Hyperliquid userRateLimit diagnostic returned empty response"]
     return ["Hyperliquid userRateLimit diagnostic returned non-object response"]
+
+
+def _validate_account_role(role_payload: Any, vault_address: str) -> list[str]:
+    role = _account_role(role_payload)
+    if role is None:
+        return [f"Hyperliquid userRole diagnostic returned unrecognized response: {role_payload}"]
+    if role == "missing":
+        return ["Hyperliquid userRole is missing; verify follower account address"]
+    if role == "agent":
+        return [
+            "Hyperliquid userRole is agent/API wallet; configure the master/subaccount/vault "
+            "trading account as HLCT_FOLLOWER_ACCOUNT_ADDRESS"
+        ]
+    if role in {"vault", "subaccount"}:
+        if not vault_address:
+            return [
+                f"Hyperliquid userRole is {role}; set HLCT_VAULT_ADDRESS to the same address "
+                "as HLCT_FOLLOWER_ACCOUNT_ADDRESS for signed actions"
+            ]
+        return []
+    if role == "user":
+        if vault_address:
+            return [
+                "HLCT_VAULT_ADDRESS is set but Hyperliquid userRole is user; remove the vault "
+                "address or configure the actual vault/subaccount account"
+            ]
+        return []
+    return [f"Hyperliquid userRole {role!r} is unsupported by this copytrader"]
+
+
+def _account_role(value: Any) -> str | None:
+    if isinstance(value, str):
+        raw_role = value
+    elif isinstance(value, dict) and value.get("role") is not None:
+        raw_role = str(value["role"])
+    else:
+        return None
+    return raw_role.strip().replace("_", "").replace("-", "").lower()
 
 
 def classify_leverage_response(response: Any) -> tuple[IntentStatus, str]:

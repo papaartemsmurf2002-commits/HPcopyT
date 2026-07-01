@@ -75,10 +75,12 @@ the follower main account, preflight warns because an approved API wallet is saf
 bot with the main wallet private key.
 
 In testnet/live, account preflight also queries Hyperliquid `/info` for follower
-`clearinghouseState`, `openOrders`, and `userRateLimit`. The follower address must return a
-non-empty account-state object with an `assetPositions` list and positive margin account value.
-An empty state usually means `HLCT_FOLLOWER_ACCOUNT_ADDRESS` is an API wallet address or otherwise
-not the real master/subaccount/vault trading account.
+`clearinghouseState`, `openOrders`, `userRateLimit`, and `userRole`. The follower address must
+return a non-empty account-state object with an `assetPositions` list and positive margin account
+value. An empty state usually means `HLCT_FOLLOWER_ACCOUNT_ADDRESS` is an API wallet address or
+otherwise not the real master/subaccount/vault trading account. `agent` and `missing` roles block.
+`vault` and `subAccount` roles require `HLCT_VAULT_ADDRESS` to be set to the same address as the
+follower account; a normal `user` role blocks if a vault address is configured.
 
 `verify` also runs a local DB security audit. A failed `security.passed` means a journal row may
 contain unredacted sensitive material; stop the service, preserve the DB for investigation, rotate
@@ -134,6 +136,7 @@ Required:
 - valid `HLCT_FOLLOWER_ACCOUNT_ADDRESS`
 - valid `HLCT_API_PRIVATE_KEY`
 - follower `/info` state with positive margin account value
+- follower `userRole` compatible with `HLCT_VAULT_ADDRESS`
 - nonzero risk caps
 - gross exposure cap large enough for the smoke order and intended portfolio
 - passing preflight

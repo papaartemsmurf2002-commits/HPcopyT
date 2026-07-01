@@ -60,6 +60,7 @@ class AccountPreflightInfo:
         state: Any | None = None,
         open_orders: Any | None = None,
         rate_limit: Any | None = None,
+        role: Any | None = None,
     ):
         self.state = (
             {
@@ -77,6 +78,7 @@ class AccountPreflightInfo:
             if rate_limit is None
             else rate_limit
         )
+        self.role = {"role": "user"} if role is None else role
         self.calls: list[tuple[str, str]] = []
 
     def user_state(self, address: str):
@@ -90,6 +92,10 @@ class AccountPreflightInfo:
     def user_rate_limit(self, address: str):
         self.calls.append(("user_rate_limit", address))
         return self.rate_limit
+
+    def user_role(self, address: str):
+        self.calls.append(("user_role", address))
+        return self.role
 
 
 def pending_intent(cloid: str = "0x11111111111111111111111111111111") -> FollowerIntent:
@@ -145,7 +151,7 @@ def test_real_adapter_order_status_uses_cloid_specific_query(base_config):
 
 
 def make_account_preflight_adapter(
-    base_config, info: AccountPreflightInfo
+    base_config, info: AccountPreflightInfo, *, vault_address: str = ""
 ) -> HyperliquidExecutionAdapter:
     config = replace(
         base_config,
@@ -153,6 +159,7 @@ def make_account_preflight_adapter(
         exchange=ExchangeConfig(
             follower_account_address="0xf000000000000000000000000000000000000000",
             api_private_key="0x" + "1" * 64,
+            vault_address=vault_address,
             testnet_enable=True,
         ),
     )
@@ -170,6 +177,7 @@ def test_real_adapter_account_preflight_requires_usable_account_state(base_confi
         ("user_state", "0xf000000000000000000000000000000000000000"),
         ("open_orders", "0xf000000000000000000000000000000000000000"),
         ("user_rate_limit", "0xf000000000000000000000000000000000000000"),
+        ("user_role", "0xf000000000000000000000000000000000000000"),
     ]
 
 
@@ -205,6 +213,59 @@ def test_real_adapter_account_preflight_rejects_bad_orders_or_rate_limit_diagnos
     bad_rate_limit = AccountPreflightInfo(rate_limit={"error": "rate limited"})
     blockers = make_account_preflight_adapter(base_config, bad_rate_limit).account_preflight()
     assert any("userRateLimit diagnostic returned error" in blocker for blocker in blockers)
+
+
+def test_real_adapter_account_preflight_rejects_agent_or_missing_roles(base_config):
+    agent = AccountPreflightInfo(role={"role": "agent", "data": {"user": "0xabc"}})
+    blockers = make_account_preflight_adapter(base_config, agent).account_preflight()
+    assert any("userRole is agent/API wallet" in blocker for blocker in blockers)
+
+    missing = AccountPreflightInfo(role={"role": "missing"})
+    blockers = make_account_preflight_adapter(base_config, missing).account_preflight()
+    assert "Hyperliquid userRole is missing; verify follower account address" in blockers
+
+
+def test_real_adapter_account_preflight_requires_vault_address_for_vault_or_subaccount_roles(
+    base_config,
+):
+    subaccount = AccountPreflightInfo(role={"role": "subAccount", "data": {"master": "0xabc"}})
+    blockers = make_account_preflight_adapter(base_config, subaccount).account_preflight()
+    assert any("userRole is subaccount" in blocker for blocker in blockers)
+    assert any("HLCT_VAULT_ADDRESS" in blocker for blocker in blockers)
+
+    account = "0xf000000000000000000000000000000000000000"
+    blockers = make_account_preflight_adapter(
+        base_config,
+        subaccount,
+        vault_address=account,
+    ).account_preflight()
+    assert blockers == []
+
+    vault = AccountPreflightInfo(role="vault")
+    blockers = make_account_preflight_adapter(base_config, vault).account_preflight()
+    assert any("userRole is vault" in blocker for blocker in blockers)
+
+
+def test_real_adapter_account_preflight_rejects_vault_address_for_normal_user_role(base_config):
+    account = "0xf000000000000000000000000000000000000000"
+    user = AccountPreflightInfo(role={"role": "user"})
+    blockers = make_account_preflight_adapter(
+        base_config,
+        user,
+        vault_address=account,
+    ).account_preflight()
+    assert any(
+        "HLCT_VAULT_ADDRESS is set but Hyperliquid userRole is user" in blocker
+        for blocker in blockers
+    )
+
+
+def test_real_adapter_account_preflight_rejects_unrecognized_role_response(base_config):
+    blockers = make_account_preflight_adapter(
+        base_config,
+        AccountPreflightInfo(role={"unexpected": "shape"}),
+    ).account_preflight()
+    assert any("userRole diagnostic returned unrecognized response" in blocker for blocker in blockers)
 
 
 def test_classify_action_response_distinguishes_partial_and_full_fills():

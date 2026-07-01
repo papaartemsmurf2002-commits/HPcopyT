@@ -110,6 +110,11 @@ Account-state decision:
   `openOrders`, non-positive margin account value, and unavailable/erroring `userRateLimit`
   diagnostics before any exchange action. This directly addresses the documented pitfall where
   querying an API wallet address can appear as an empty account.
+- Runtime account preflight also queries `userRole`, whose documented roles are `User`, `Agent`,
+  `Vault`, `Subaccount`, and `Missing`. `Agent` and `Missing` block. `Vault` and `Subaccount`
+  require `HLCT_VAULT_ADDRESS` to be configured to the same follower address because signed
+  exchange actions for those accounts must carry `vaultAddress`. `User` blocks if a vault address
+  is configured.
 
 ## WebSocket Usage
 

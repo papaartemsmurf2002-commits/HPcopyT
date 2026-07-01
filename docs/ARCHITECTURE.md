@@ -157,8 +157,11 @@ actions and `/info` reconciliation refer to the same account.
 Runtime exchange account preflight also proves that `/info` can read the configured follower as a
 real trading account before any order path runs. The `clearinghouseState` response must include an
 `assetPositions` list, a parseable positive margin account value, `openOrders` must be list-shaped,
-and `userRateLimit` diagnostics must be reachable. Empty account-state objects are treated as a
-likely API-wallet-address or wrong-account query and block exchange modes.
+`userRateLimit` diagnostics must be reachable, and `userRole` must be compatible with the configured
+action target. Empty account-state objects are treated as a likely API-wallet-address or
+wrong-account query and block exchange modes. `agent` and `missing` roles block outright. `vault`
+and `subAccount` roles require `HLCT_VAULT_ADDRESS` to be set to the follower account, while a
+normal `user` role blocks if a vault address is configured.
 
 The adapter supports:
 
