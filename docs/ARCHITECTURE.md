@@ -126,6 +126,8 @@ Journal serialization redacts sensitive keys such as private keys, tokens, passw
 secrets before storage. Config revision IDs are derived from redacted config snapshots, not raw
 secret material. The `verify` command scans persisted JSON for unredacted sensitive-key values and
 for currently configured secret values.
+Safe-mode transition IDs include a collision-resistant nonce so repeated identical blockers in the
+same millisecond remain append-only audit rows instead of collapsing into one row.
 
 `runtime_leases` stores short-lived DB leases used by exchange-mode operations. The lease name is
 account-wide for a mode, source wallet, and follower account, so run, settlement, and smoke actions

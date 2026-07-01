@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from uuid import uuid4
 
 from .cloid import deterministic_cloid
 from .models import (
@@ -48,12 +49,13 @@ class SafeModeController:
         self.enabled = True
         self.reason = reason
         self.detail = detail
+        observed = now_ms()
         transition = SafeModeTransition(
-            transition_id=deterministic_cloid("safe", reason.value, detail, now_ms()),
+            transition_id=deterministic_cloid("safe", reason.value, detail, observed, uuid4().hex),
             enabled=True,
             reason=reason,
             detail=detail,
-            created_ms=now_ms(),
+            created_ms=observed,
         )
         if self.store is not None:
             self.store.append_safe_mode(transition)
@@ -63,12 +65,13 @@ class SafeModeController:
         self.enabled = False
         self.reason = SafeModeReason.NONE
         self.detail = detail
+        observed = now_ms()
         transition = SafeModeTransition(
-            transition_id=deterministic_cloid("safe-clear", detail, now_ms()),
+            transition_id=deterministic_cloid("safe-clear", detail, observed, uuid4().hex),
             enabled=False,
             reason=SafeModeReason.NONE,
             detail=detail,
-            created_ms=now_ms(),
+            created_ms=observed,
         )
         if self.store is not None:
             self.store.append_safe_mode(transition)

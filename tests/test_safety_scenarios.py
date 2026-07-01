@@ -31,6 +31,21 @@ def test_duplicate_event_is_deduped_without_safe_mode(store):
     assert not safe.enabled
 
 
+def test_safe_mode_transitions_append_even_with_same_reason_detail_and_timestamp(store, monkeypatch):
+    monkeypatch.setattr("hyperliquid_copytrader.safety.now_ms", lambda: 1234)
+    safe = SafeModeController(store)
+
+    first = safe.trip(SafeModeReason.ORDER_TIMEOUT, "same blocker")
+    second = safe.trip(SafeModeReason.ORDER_TIMEOUT, "same blocker")
+    clear = safe.clear("same clear")
+    clear_again = safe.clear("same clear")
+
+    assert len({first.transition_id, second.transition_id, clear.transition_id, clear_again.transition_id}) == 4
+    assert store.count("safe_mode_transitions") == 4
+    rows = store.recent("safe_mode_transitions", 4)
+    assert [row["created_ms"] for row in rows] == [1234, 1234, 1234, 1234]
+
+
 def test_out_of_order_event_pauses(store):
     safe, shield = make_shield(store)
     shield.observe_source_event(SourceEvent("new", SourceEventType.FILL, exchange_ts_ms=200))
