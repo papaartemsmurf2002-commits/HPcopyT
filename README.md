@@ -1,13 +1,62 @@
 # Hyperliquid Copytrader
 
-Standalone Python 3.11+ copy-trading system for observing source wallet
-`0xcf7c4feb434751146a48b895e96caeb15838f92c` and producing deterministic
-best-effort follower intents.
+Standalone Python 3.11+ copy-trading system for observing a configured source wallet and producing
+deterministic best-effort follower intents.
+
+## Repository state (updated)
+
+This project is tracked as a single Git repository at `hyperliquid-copytrader` and connected to:
+`https://github.com/papaartemsmurf2002-commits/HPcopyT.git`.
+
+Use `HLCT_SOURCE_WALLET` (or config `source_wallet`) to choose the source wallet; no hard-coded
+default wallet is guaranteed to remain valid across environments.
+
+Keep secrets local-only: API keys should stay in ignored paths under `.secrets/` (for example,
+`.secrets/testnet-api-private-key.txt`) and are not pushed to Git.
 
 It never claims perfect copying. It fails closed on stale data, unsupported symbols,
 ambiguous exchange responses, manual exchange-side intervention, rate limits, precision
 errors, margin errors, unsupported account abstraction modes, portfolio exposure cap breaches,
 and missing preflight requirements.
+
+## Current architecture and development state
+
+### Implemented stack
+
+- **Configuration-first flow:** `src/hyperliquid_copytrader/config.py` loads environment or `.env` values and
+  powers all modes.
+- **Control flow:** `src/hyperliquid_copytrader/cli.py` exposes operator commands, and
+  `src/hyperliquid_copytrader/service.py` is the orchestration layer.
+- **Observer → planner → execution path:** source websocket + REST data is validated by
+  `src/hyperliquid_copytrader/observer.py` and `src/hyperliquid_copytrader/safety.py`,
+  converted by `src/hyperliquid_copytrader/copy_engine.py`, then gated by
+  `src/hyperliquid_copytrader/guard.py` and persisted in SQLite via
+  `src/hyperliquid_copytrader/persistence.py`.
+- **Execution:** signed exchange actions go through `src/hyperliquid_copytrader/exchange/hyperliquid.py` with
+  official SDK integration and timeout/deadline handling.
+- **Runtime protections:** `src/hyperliquid_copytrader/runtime.py` (rate limiting + circuit breaker),
+  `src/hyperliquid_copytrader/safety.py` (safe-mode state machine),
+  and `src/hyperliquid_copytrader/paper.py` for deterministic paper mode.
+- **GUI + monitoring:** `src/hyperliquid_copytrader/web/app.py` serves read-only status/readiness/metrics endpoints
+  plus operator controls (`pause`, `resume`, `run-once`, `reconcile`, `settle-pending`,
+  `testnet-smoke`, `testnet-active-smoke`).
+- **Read-only analytics:** leaderboard and address analysis are provided by
+  `src/hyperliquid_copytrader/leaderboard.py` and `src/hyperliquid_copytrader/address_analysis.py`, both
+  isolated from copy execution flow.
+
+### Current dev status (as of 2026-07-04)
+
+- The project is actively developed in this same repository and is not nested inside another Git repo.
+- `docs/ROADMAP.md` is the authoritative plan tracker; it currently keeps replay, shadow, and read-only
+  recovery tooling in the completed tier while marking per-slot runtime execution as a planned step.
+- Exchange-mode execution remains controlled and mostly hardening-oriented: multi-slot shared execution runtime
+  is planned, while live readiness is intentionally blocked by policy until the roadmap canary milestones are
+  explicitly approved.
+- Replay/indexer tooling is present and used in analysis workflows (`scripts/index_live_recording.py`,
+  `scripts/replay_live_recording.py`, `scripts/score_shadow_drift.py`, `scripts/build_shadow_slot_state.py`)
+  and is treated as read-only evidence, not exchange action logic.
+- The practical “go-live” posture is: **shadow + paper + testnet-first**, with additional explicit approvals and
+  monitoring/review expected before any wider production expansion.
 
 ## Modes
 
@@ -20,6 +69,8 @@ and missing preflight requirements.
 ## Quick Start
 
 ```powershell
+git clone https://github.com/papaartemsmurf2002-commits/HPcopyT.git
+Set-Location hyperliquid-copytrader
 python -m venv .venv
 . .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
