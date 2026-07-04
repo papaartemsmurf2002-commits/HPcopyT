@@ -7,8 +7,8 @@ dist/
 build/
 *.egg-info/
 .env
+.secrets/
 data/
 logs/
 *.sqlite
 *.sqlite3
-

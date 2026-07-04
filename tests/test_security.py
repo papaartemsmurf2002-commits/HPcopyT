@@ -80,3 +80,84 @@ def test_security_audit_detects_configured_secret_occurrence(base_config, store)
     assert audit["configured_secret_occurrences"] == [
         {"table": "execution_reports", "seq": 1, "column": "payload_json"}
     ]
+
+
+def test_dashboard_security_audit_uses_short_lived_cache(base_config, store, monkeypatch):
+    config = replace(
+        base_config,
+        ops=replace(base_config.ops, dashboard_security_audit_ttl_ms=60_000),
+    )
+    service = CopyTraderService(config, store=store, info_client=FakeInfoClient())
+    calls = {"configured": 0, "sensitive": 0}
+
+    def configured(values):
+        calls["configured"] += 1
+        return []
+
+    def sensitive():
+        calls["sensitive"] += 1
+        return []
+
+    monkeypatch.setattr(store, "find_text_occurrences", configured)
+    monkeypatch.setattr(store, "sensitive_value_findings", sensitive)
+
+    first = service.dashboard()["security"]
+    second = service.dashboard()["security"]
+
+    assert calls == {"configured": 1, "sensitive": 1}
+    assert first["cached"] is False
+    assert second["cached"] is True
+    assert second["cache_ttl_ms"] == 60_000
+
+
+def test_exact_security_audit_bypasses_dashboard_cache(base_config, store, monkeypatch):
+    config = replace(
+        base_config,
+        ops=replace(base_config.ops, dashboard_security_audit_ttl_ms=60_000),
+    )
+    service = CopyTraderService(config, store=store, info_client=FakeInfoClient())
+    sensitive_findings = [
+        {"table": "config_revisions", "seq": 1, "path": "$.exchange.api_private_key"}
+    ]
+    calls = {"configured": 0, "sensitive": 0}
+
+    def configured(values):
+        calls["configured"] += 1
+        return []
+
+    def sensitive():
+        calls["sensitive"] += 1
+        return sensitive_findings if calls["sensitive"] > 1 else []
+
+    monkeypatch.setattr(store, "find_text_occurrences", configured)
+    monkeypatch.setattr(store, "sensitive_value_findings", sensitive)
+
+    assert service.dashboard()["security"]["passed"] is True
+    cached = service.dashboard()["security"]
+    exact = service.security_audit()
+
+    assert cached["passed"] is True
+    assert cached["cached"] is True
+    assert exact["passed"] is False
+    assert exact["sensitive_value_findings"] == sensitive_findings
+    assert calls == {"configured": 2, "sensitive": 2}
+
+
+def test_readiness_and_metrics_use_lightweight_dashboard(base_config, store, monkeypatch):
+    service = CopyTraderService(base_config, store=store, info_client=FakeInfoClient())
+
+    def fail_recent(*args, **kwargs):
+        raise AssertionError("recent journal rows should not be loaded for readiness or metrics")
+
+    def fail_rebuild(*args, **kwargs):
+        raise AssertionError("full runtime rebuild should not be loaded for readiness or metrics")
+
+    monkeypatch.setattr(store, "recent", fail_recent)
+    monkeypatch.setattr(store, "recent_intents", fail_recent)
+    monkeypatch.setattr(store, "rebuild_runtime_state", fail_rebuild)
+
+    readiness = service.readiness()
+    metrics = service.metrics_text()
+
+    assert readiness["readiness_label"] == "shadow_operational"
+    assert 'hlct_security_audit_cache_age_ms{mode="shadow"}' in metrics

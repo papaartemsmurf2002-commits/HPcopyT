@@ -25,13 +25,65 @@ before testnet or live actions can proceed.
 - Service orchestration: `hyperliquid_copytrader.service`.
 - CLI: `hyperliquid_copytrader.cli`.
 - Local GUI: `hyperliquid_copytrader.web.app`.
+- Readiness and metrics: `hyperliquid_copytrader.ops`.
 
 ## Data Flow
 
 1. Observer records source websocket events and REST reconciliation snapshots as append-only
    `SourceEvent` rows. Websocket events pass through duplicate/out-of-order checks before journal
-   insert. Unknown websocket channels, unsupported shapes, missing timestamps, explicit source-user
-   mismatches, and disconnects trip safe mode before the event is trusted.
+   insert. Supported websocket messages are classified into fill, order-update, cancel,
+   liquidation, leverage/capacity, funding, non-funding ledger, TWAP slice-fill,
+   TWAP history/state, position-snapshot, open-order-snapshot, account-notification, web-data,
+   spot-state, and all-dex clearinghouse subtypes with extracted symbols, order IDs, cloids,
+   statuses, TWAP IDs, leverage settings, available trade size, ledger types, dex names, counts,
+   and timestamp provenance. Fill, ledger, funding, TWAP-history, and order lifecycle messages must
+   carry exchange timestamps; official snapshot/account-state messages that do not include one use
+   the local observed timestamp and are marked `timestamp_source=observed`. Snapshot-only account
+   and telemetry channels such as `webData3`, `openOrders`, and `clearinghouseState` also use
+   observed time when nested fields like `serverTime` or order creation timestamps are not the
+   snapshot push timestamp. Malformed JSON frames, non-object websocket messages, unknown websocket
+   channels, unsupported shapes, timestampless required-timestamp messages, explicit source-user
+   mismatches, unexpected subscription responses, heartbeat timeouts, and disconnects trip safe
+   mode before the event is trusted. The exact Hyperliquid SDK connection banner is treated as a
+   benign control frame and skipped before JSON parsing. Out-of-order checks keep separate cursors
+   per source stream and timestamp source so a fresh telemetry snapshot cannot make a later-arriving
+   exchange-timestamped fill, funding, TWAP, ledger, or order update look stale.
+   `orderUpdates` event time is taken only from `statusTimestamp`, and `userTwapHistory` lifecycle
+   time is taken only from the history row `time`; nested order/TWAP state creation timestamps are
+   not accepted as event times. Events rejected by the consistency shield are not journaled and are
+   not delivered to follow-source reaction callbacks.
+   In `follow-source` mode, inserted actionable websocket events are only triggers: they enqueue a
+   single-worker `run_once` validation through REST reconcile, planning, guard, and execution.
+   Duplicate, telemetry-only, or non-exposure events do not trigger a copy cycle. Per-asset
+   `activeAssetData` subscriptions are bounded to configured allowed symbols and do trigger
+   validation because source leverage/capacity can change admissibility. Terminal TWAP history
+   statuses (`finished`, `terminated`, `error`) also trigger validation as a fallback for delayed
+   or missed TWAP slice-fill events; `activated` remains passive. Filled `orderUpdates`, including
+   mixed batches with at least one `filled` status, remain order-lifecycle events in the journal
+   but also trigger validation as a fallback if the fill stream lags. Rejected and triggered
+   `orderUpdates` also trigger validation so source order-truth changes are reconciled instead of
+   being treated as passive telemetry. Documented `accountClassTransfer` ledger updates also trigger
+   validation because source perp margin availability can change without a fill. The worker drains any
+   immediately queued actionable burst into one validation batch
+   because `run_once` reconciles current source/follower truth; the journal still keeps each source
+   event and the reaction payload reports the covered event keys. Reaction queue overflow trips
+   `missed_event_gap` because the process can no longer prove every source move was handled; the
+   overflowed source event is also emitted as a failed reaction with `failure_reason=queue_overflow`
+   so operators can see the exact dropped trigger. If a reaction worker raises while validating a
+   batch, safe mode trips `ambiguous_exchange_response` and the failed reaction includes
+   `failure_reason=reaction_exception`, covered event keys, subtypes, event age, and safe-mode
+   state.
+   Startup and disconnect recovery use `userFillsByTime` plus `userTwapSliceFillsByTime` backfill
+   with independent overlap from the latest journaled ordinary fill and TWAP slice fill. On
+   clean inserted recovery events, follow mode runs one normal `run_once` validation before
+   subscribing or continuing after auto-resume. REST backfill rows do not advance the live
+   websocket ordering cursor, because overlap recovery can legitimately insert older missing fills
+   before current-truth validation. Malformed startup backfill responses or rows trip
+   `missed_event_gap` and stop websocket subscription before any stream events are trusted. On
+   disconnect, follow mode reconciles source state
+   through REST and then reconnects with bounded exponential backoff. Backfill pagination is
+   bounded; reaching the page cap or a full non-advancing page trips `missed_event_gap` because
+   source-fill completeness is unproven.
 2. REST reconciliation reads `clearinghouseState`, `openOrders`, and `allMids`. Open-order sides
    are normalized from Hyperliquid `B`/`A` literals to `buy`/`sell` before comparing against
    journaled follower intents.
@@ -71,15 +123,22 @@ If reported filled size is greater than requested size, the report is also left 
 The exchange adapter parses action responses from structured Hyperliquid `response.type` and
 `data.statuses` fields: order `resting` remains non-terminal, order `filled` is terminal only when
 fill size evidence is sufficient, per-item errors are rejected, and cancel `success` is terminal
-`canceled`.
+`canceled`. Free-text mentions of `filled` or `canceled` are not terminal evidence; malformed
+responses with terminal-looking prose stay ambiguous until REST settlement/reconcile proves truth.
+Top-level exchange error statuses such as `err`, `error`, `failed`, or `rejected` are terminal
+rejects and are routed through the exchange-error shield.
 
 The planner does not invent leverage when the source snapshot omits it. Source-reported leverage is
 copied only when it is positive and within both `HLCT_MAX_LEVERAGE` and the exchange metadata max
 for the symbol.
 
-`HLCT_EQUITY_RATIO` is intentionally blocked in testnet/live until dynamic source/follower equity
-snapshots are implemented. In shadow/paper it is treated only as an explicit offline scale override.
-Exchange modes use `HLCT_FIXED_MULTIPLIER` so sizing semantics are unambiguous.
+Sizing uses fresh source and follower `accountValue` snapshots when they are available. The
+effective scale is `HLCT_FIXED_MULTIPLIER * min(followerAccountValue / sourceAccountValue,
+HLCT_MAX_BALANCE_SCALE)`. `HLCT_EQUITY_RATIO` remains available as an explicit override and
+preflight warns because it disables automatic accountValue scaling. Entry orders use
+`HLCT_SLIPPAGE_BPS`; reduce-only close orders use the wider `HLCT_CLOSE_SLIPPAGE_BPS`.
+The execution guard does not apply the entry slippage bound to reduce-only closes; it verifies that
+the projected exposure shrinks, preventing close attempts from being blocked by entry-drift rules.
 
 Source and follower reconciliation snapshots carry observation timestamps. The service compares
 those timestamps with `HLCT_STALE_SOURCE_MS` and `HLCT_STALE_FOLLOWER_MS` before planning; stale
@@ -155,6 +214,10 @@ intent or the testnet-smoke GTC order is placed, the service schedules cancel-al
 reconcile clear it; ambiguous acknowledgements, partial/over fills, timeouts, placement failures,
 and reconcile failures leave it armed. Successful dead-man heartbeat reports are journaled but do
 not reset prior order/cancel failures in the restart-seeded circuit breaker.
+If testnet rejects `scheduleCancel` because the account has not met the exchange volume threshold,
+the report is journaled and placement/cancel can continue. Testnet startup auto-clears only that
+specific volume-gate safe-mode row so the automated canary can proceed; live still fails closed on
+that rejection.
 
 ## Exchange Adapter
 
@@ -216,12 +279,14 @@ Safe mode is a state journal, not just an in-memory flag. It is tripped by:
 - exchange actions whose observed latency exceeds the configured timeout.
 - concurrent CLI/GUI/service instances sharing the same DB and follower account.
 
-Pending-intent settlement is conservative: `filled`, `canceled`, and `rejected` statuses append
-terminal execution reports and trigger follower reconcile, but only `filled` is considered a
-successful terminal outcome. Settled `rejected` reports are classified through the exchange-error
-shield, and settled `canceled` open/reduce/close intents trip `restart_mid_fill` until operator
-review confirms follower truth. `open` stays pending. Unknown/missing status leaves safe mode active
-and requires operator review.
+Pending-intent settlement is conservative: `filled`, documented cancel variants, and documented
+reject variants append terminal execution reports and trigger follower reconcile, but only `filled`
+is considered a successful terminal outcome. Canceled variants such as `scheduledCancel`,
+`siblingFilledCanceled`, and `liquidatedCanceled` are treated as terminal cancels. Reject variants
+such as `iocCancelRejected` remain rejects even when their name contains `Cancel`. Settled
+`rejected` reports are classified through the exchange-error shield, and settled `canceled`
+open/reduce/close intents trip `restart_mid_fill` until operator review confirms follower truth.
+`open` stays pending. Unknown/missing status leaves safe mode active and requires operator review.
 
 Testnet smoke is also lease-protected and runtime-instrumented. Placement consumes local action
 rate budget and obeys circuit breaker state. Cancel is still attempted after a successful placement
@@ -235,9 +300,27 @@ prove the close through exchange truth before opening the opposite side.
 The GUI is local-only by default. It exposes status, source/follower identity, risk preview,
 pending intents, recent source events, execution reports, reconcile snapshots/open orders,
 safe-mode reason, structured incident guidance, pause/resume, run-once, manual reconcile, and
-testnet smoke controls. Incident guidance is exhaustive over `SafeModeReason` values and reports
-severity, whether new risk is blocked, the required operator action, and the gate that must pass
-before resume.
+testnet smoke controls. It also exposes read-only `/api/status`, `/api/readiness`, and `/metrics`
+surfaces for dashboards and Prometheus-compatible scraping. These read-only surfaces are derived
+from local dashboard state and do not run exchange preflight, signed auth probes, order placement,
+or cancels. The rendered page loads recent tables once, while browser background status refreshes
+use `/api/status?include_recent=false`; readiness and metrics also use lightweight dashboard
+snapshots without recent journal tables. GUI/metrics security status uses a short TTL cache for the
+expensive full-journal secret scan. `verify` remains the exact uncached audit path. Incident
+guidance is exhaustive over
+`SafeModeReason` values and reports severity, whether new risk is blocked, the required operator
+action, and the gate that must pass before resume.
+
+The 7D profit leaderboard is intentionally outside the copy loop. `/api/leaderboard` fetches the
+public Hyperliquid stats-data leaderboard, normalizes active rows with positive weekly volume at or
+above `HLCT_LEADERBOARD_MIN_VOLUME_USD`, sorts by weekly ROI percentage, and caches the trimmed top
+20 for the GUI. If the upstream analytics source is slow, unavailable, or already refreshing, the
+endpoint returns cached rows, a stale snapshot, or a lightweight `refreshing`/error payload without
+touching source observation, planning, exchange leases, or order execution.
+
+Source websocket heartbeat configuration is surfaced through `/api/status`, the local dashboard,
+and `/metrics` as second-based Prometheus gauges. These are read-only reflections of preflighted
+configuration and do not run source observation or exchange actions.
 
 In exchange modes, resume is not a blind safe-mode clear. It acquires the account-wide lease, runs
 preflight, requires zero pending intents, requires the kill switch to be absent, reconciles follower
@@ -249,3 +332,8 @@ State-changing GUI controls enforce same-origin checks. If `HLCT_GUI_TOKEN` is c
 controls must also include the operator token. Preflight rejects non-loopback GUI binds without a
 token. Authorized control exceptions are converted into safe-mode transitions and redirected back to
 the dashboard so the operator sees the blocker instead of a raw server error.
+
+The readiness snapshot intentionally does not mark `live` mode as production-ready. Live remains
+blocked at the operational-readiness layer until canary, monitoring, alerting, deployment, and
+security review are complete. Testnet readiness is derived from local dashboard gates; the automated
+canary script performs the active signed preflight and smoke placement/cancel checks.

@@ -86,10 +86,14 @@ Required request types:
   derived from timestamp-free source exposure fingerprints plus a journaled exposure epoch, not
   directly from the unique poll event key, so duplicate polls do not create new desired-state or
   cloid identities by themselves while later re-entry into the same exposure still gets fresh cloids.
-- `userFills` or `userFillsByTime`: fill backfill after websocket gaps and on startup.
+- `userFills` or `userFillsByTime`: ordinary fill backfill after websocket gaps and on startup.
+- `userTwapSliceFills` or `userTwapSliceFillsByTime`: TWAP slice fill observation and gap
+  backfill after websocket gaps and on startup.
 - `orderStatus`: lookup by oid or cloid after placing/canceling.
 - `userRateLimit`: preflight and diagnostics.
 - `spotClearinghouseState`: optional balance source when unified/portfolio margin is enabled.
+- `https://stats-data.hyperliquid.xyz/Mainnet/leaderboard`: public cached analytics source for
+  the GUI-only 7D ROI leaderboard. It is not used for copy decisions or exchange safety gates.
 
 Pagination decision:
 
@@ -130,28 +134,106 @@ Account-state decision:
 
 ## WebSocket Usage
 
-Primary subscriptions:
+Primary source subscriptions:
 
-- `userEvents` for fills, liquidations, funding, non-funding ledger updates, and related user events.
+- `userEvents` for fills, liquidations, funding, non-user cancels, and related user events.
 - `userFills` for fill stream with optional `aggregateByTime`.
+- `userFundings` for direct funding-payment snapshots and hourly updates.
+- `userNonFundingLedgerUpdates` for deposits, withdrawals, transfers, liquidation ledger updates,
+  vault deltas, and rewards claims.
+- `userTwapSliceFills` for TWAP slice executions.
+- `userTwapHistory` and `twapStates` for TWAP lifecycle and active TWAP state snapshots.
+- `notification`, `webData3`, `spotState`, and `allDexsClearinghouseState` for account-state
+  telemetry that should be visible in the journal/dashboard without driving exchange actions.
 - `orderUpdates` for order lifecycle changes.
 - `openOrders` for open-order stream.
 - `clearinghouseState` for source/follower position state stream.
+- `activeAssetData` per configured allowed symbol for source leverage, maximum trade size, and
+  available-to-trade capacity.
 - `allMids` for live mid prices used by slippage-aware paper/testnet decisions.
 
 Operational decisions:
 
 - Send subscription messages as `{"method":"subscribe","subscription":{...}}`.
+- The server documents successful subscription responses as
+  `{"channel":"subscriptionResponse","data":<original subscription>}` before the subscribed data
+  channel starts. If such a response is received, validate that its subscription matches one sent
+  by this process; unexpected or malformed subscription responses trip `missed_event_gap` because
+  the stream control plane can no longer be trusted. The official Python SDK also ignores the exact
+  text banner `Websocket connection established.`, so the observer treats that one banner as a
+  benign connection control frame rather than malformed source data.
 - Snapshot acks can include `isSnapshot: true`; the observer stores them with an idempotency key
   and can ignore duplicates already represented in the DB.
+- Source websocket payloads are classified before journaling. `userEvents.fills`, `userFills`, and
+  `userTwapSliceFills` become fill events, `userEvents.liquidation` and liquidation ledger updates
+  become position events, `userEvents.nonUserCancel` becomes a cancel event, funding/TWAP
+  history/TWAP state/non-liquidation ledger updates become snapshot events, account-state feeds
+  become telemetry snapshots, `activeAssetData` becomes a leverage/capacity event,
+  `orderUpdates` stay order lifecycle events unless the documented status is a canceled variant,
+  and `clearinghouseState`/`openOrders` are state snapshots. Any `orderUpdates` batch containing a
+  `filled` status is kept as an order-lifecycle event so it does not perturb fill-stream ordering,
+  but it still wakes validation as a lagging-fill fallback. Documented rejected order statuses also
+  wake validation because they close source-side order intent without a fill. The documented
+  `triggered` status wakes validation as well because triggered TP/SL or stop orders can precede
+  immediate position changes. `userTwapHistory` statuses `finished`, `terminated`, and `error`
+  wake validation as a fallback for delayed TWAP slice-fill events; `activated` remains passive.
+  Documented `accountClassTransfer` non-funding ledger updates also wake validation because a source
+  perp/spot account-class move can alter margin availability before the next fill or order update.
+- The journal payload keeps the raw message plus extracted subtype, symbol list, order IDs, cloids,
+  statuses, hashes, TWAP IDs, leverage settings, available trade size, max trade sizes, ledger
+  types, dex names, event count, snapshot flag, and timestamp provenance.
+  Nonempty fills, TWAP slice fills, funding, non-funding ledger updates, TWAP history, and
+  nonempty order updates require official exchange timestamps. Liquidation, non-user-cancel,
+  clearinghouse-state, TWAP state, `activeAssetData`, account-state telemetry, empty
+  `userEvents.fills` arrays, empty order-update arrays, and empty open-order snapshots may
+  legitimately lack a timestamp, so they use local observed time and are marked
+  `timestamp_source=observed`. Snapshot-only account and telemetry channels such as `webData3`,
+  `openOrders`, and `clearinghouseState` also use observed time when nested fields like `serverTime`
+  or order creation timestamps are not the snapshot push timestamp.
+- For event-time streams with nested objects, only the documented event-time field is trusted:
+  `orderUpdates` uses `statusTimestamp`, not `order.timestamp`, and `userTwapHistory` uses the
+  history row `time`, not `state.timestamp`.
+- The out-of-order shield tracks exchange timestamps separately from local observed timestamps and
+  scopes cursors by source stream. This prevents telemetry/account snapshots or unrelated event
+  streams from poisoning the ordering cursor for later exchange-timestamped fills, funding, TWAP,
+  ledger, or order updates.
+- `activeAssetData` subscriptions are emitted only for `HLCT_ALLOWED_SYMBOLS`; this keeps source
+  websocket load bounded while still validating leverage/capacity changes that can affect risk
+  admission for copied symbols.
 - Server disconnects may happen periodically and without announcement. On every reconnect,
-  run REST reconciliation and fill backfill before allowing new risk.
+  run REST reconciliation plus ordinary fill and TWAP slice fill backfill before allowing new risk.
+- Clean recovered backfill insertions wake one normal `run_once` validation cycle; recovered fills
+  are not treated as trusted execution instructions by themselves. REST backfill rows are not used
+  to advance the live websocket ordering cursor, because overlap windows may legitimately discover
+  an older missing fill that still needs to be journaled before current-truth validation.
 - Websocket events are non-authoritative stream hints. The implementation dedupes already-seen
   idempotency keys, trips safe mode on out-of-order event timestamps, and treats disconnects as
   requiring REST reconcile.
+- The official websocket data format is JSON messages with `channel` and `data`. Malformed JSON
+  frames or JSON values that are not objects are treated as `missed_event_gap`, not as ordinary
+  network disconnects, because no source-event truth can be proven from that frame.
+- Event-driven following uses those stream hints only to wake the existing copy cycle. It does not
+  derive exchange orders directly from websocket payloads. A bounded queue preserves ordering into
+  one `run_once` worker. The worker drains any immediately queued actionable burst into one
+  current-truth validation, which cuts redundant REST and exchange pressure without dropping
+  journaled source-event evidence. Zero-count events are treated as journaled no-ops and do not
+  wake validation. Overflow is treated as `missed_event_gap` because a source move could have been
+  skipped.
+- Source fill backfill uses REST `userFillsByTime` with `aggregateByTime=false`; TWAP slice fill
+  recovery uses `userTwapSliceFillsByTime`. The official docs cap `userFillsByTime` responses at
+  2000 fills and make only the 10000 most recent ordinary fills available, and the rate-limit docs
+  list `userTwapSliceFillsByTime` as a time-windowed info endpoint. The implementation pages each
+  stream by fill timestamp with independent overlap and a configurable max page count, then fails
+  closed if the page window cannot prove completeness. Non-list backfill responses and malformed
+  backfilled fill rows trip `missed_event_gap`; `follow-source` reports startup backfill failures
+  in its JSON output and does not subscribe to websocket streams until backfill integrity is proven.
 - If a websocket payload explicitly contains a `user`, `userAddress`, `account`, or
   `accountAddress` that does not match the configured source wallet, treat the stream as
   contaminated: do not journal the event, trip `missed_event_gap`, and reconcile from REST.
+  For `userEvents.liquidation`, also validate the documented `liquidated_user`/`liquidatedUser`
+  owner field against the configured source wallet.
+  Non-funding ledger updates validate only the top-level subscription owner because nested ledger
+  transfer participants can be counterparties rather than the subscribed source.
 - The server can close idle connections if it has not sent a message for 60 seconds. Send
   `{"method":"ping"}` and expect `{"channel":"pong"}` for low-volume subscriptions.
 - WebSocket post requests are supported, but this repo uses HTTP `/info` and SDK-backed
@@ -241,7 +323,7 @@ Official docs:
 
 Implementation decisions:
 
-- Testnet mode is disabled unless `HLCT_TESTNET_ENABLE=true`.
+- Testnet mode is enabled by selecting `HLCT_MODE=testnet` or `--mode testnet`.
 - Testnet smoke requires account address, API private key, nonzero per-symbol and portfolio
   gross exposure risk caps, and preflight.
 - Smoke uses a tiny IOC/post-cancel sequence on an allowed symbol and always reconciles afterward.
@@ -268,12 +350,15 @@ Official error responses include:
 Additional operational failures from docs:
 
 - Server-side websocket disconnects can occur without announcement.
+- Hyperliquid documents a 60-second server-message heartbeat window. The source observer sends
+  application-level pings before that window expires and treats a missing heartbeat response as a
+  disconnect that requires fill backfill plus REST source reconciliation before retry.
 - Snapshot messages after reconnect may contain missed data and must be deduped.
 - Nonces are tracked per signer/API wallet and must be unique within the tracked nonce set.
 - Nonces must be within the documented time window around block timestamp.
 - Terminal order statuses include normal fills/cancels plus rejection/cancel variants such as
-  margin-canceled, open-interest-cap canceled, self-trade canceled, reduce-only canceled, scheduled
-  cancel, and other rejected states.
+  margin-canceled, open-interest-cap canceled, self-trade canceled, reduce-only canceled,
+  sibling-filled canceled, scheduled cancel, liquidated canceled, and other rejected states.
 
 Implementation decisions:
 
@@ -283,7 +368,16 @@ Implementation decisions:
 - Exchange action responses are parsed from structured `response.type` and `data.statuses` fields
   instead of broad string matching. Documented order `filled` statuses are terminal fills, `resting`
   statuses are non-terminal ACKs, per-item `error` statuses are rejects, and documented cancel
-  `success` statuses are terminal `canceled` reports.
+  `success` statuses are terminal `canceled` reports. Free-text mentions of `filled` or `canceled`
+  in malformed responses remain ambiguous, because the official examples put terminal evidence in
+  `data.statuses`.
+- Whole-payload exchange errors are terminal rejects. Official docs note Exchange endpoint errors
+  can still return HTTP 200 and that deterministic pre-validation can return a single payload error;
+  public SDK/testnet traces also show top-level `status: err` responses. Top-level `err`, `error`,
+  `failed`, or `rejected` statuses therefore flow through the exchange-error shield instead of
+  remaining ambiguous ACKs.
+- Order status settlement classifies documented reject variants before cancel variants, so
+  `iocCancelRejected` is rejected while `scheduledCancel` and `siblingFilledCanceled` are canceled.
 - Cancel `MissingOrder` is not automatically fatal if order status/fills prove the order is gone
   and desired state is satisfied; otherwise safe mode.
 - Precision, min-notional, unsupported-symbol, max-leverage, and margin errors are deterministic

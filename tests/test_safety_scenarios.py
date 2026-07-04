@@ -54,6 +54,99 @@ def test_out_of_order_event_pauses(store):
     assert safe.reason == SafeModeReason.OUT_OF_ORDER_EVENT
 
 
+def test_observed_snapshot_time_does_not_order_exchange_stream(store):
+    safe, shield = make_shield(store)
+
+    snapshot = SourceEvent(
+        "open-orders-snapshot",
+        SourceEventType.OPEN_ORDER,
+        exchange_ts_ms=2_000,
+        payload={
+            "event_subtype": "open_order_snapshot",
+            "timestamp_source": "observed",
+        },
+    )
+    filled_update = SourceEvent(
+        "filled-order-update",
+        SourceEventType.OPEN_ORDER,
+        exchange_ts_ms=1_500,
+        payload={
+            "event_subtype": "order_update:filled",
+            "timestamp_source": "exchange",
+        },
+    )
+
+    assert shield.observe_source_event(snapshot).ok
+    assert shield.observe_source_event(filled_update).ok
+    assert not safe.enabled
+
+
+def test_out_of_order_checks_are_scoped_to_source_stream(store):
+    safe, shield = make_shield(store)
+
+    funding = SourceEvent(
+        "funding",
+        SourceEventType.SNAPSHOT,
+        exchange_ts_ms=2_000,
+        payload={
+            "channel": "userFundings",
+            "event_subtype": "funding",
+            "timestamp_source": "exchange",
+        },
+    )
+    older_twap_history = SourceEvent(
+        "twap-history",
+        SourceEventType.SNAPSHOT,
+        exchange_ts_ms=1_500,
+        payload={
+            "channel": "userTwapHistory",
+            "event_subtype": "twap_history:finished",
+            "timestamp_source": "exchange",
+        },
+    )
+    older_funding = SourceEvent(
+        "older-funding",
+        SourceEventType.SNAPSHOT,
+        exchange_ts_ms=1_000,
+        payload={
+            "channel": "userFundings",
+            "event_subtype": "funding",
+            "timestamp_source": "exchange",
+        },
+    )
+
+    assert shield.observe_source_event(funding).ok
+    assert shield.observe_source_event(older_twap_history).ok
+    result = shield.observe_source_event(older_funding)
+
+    assert not result.ok
+    assert safe.reason == SafeModeReason.OUT_OF_ORDER_EVENT
+
+
+def test_out_of_order_observed_snapshots_still_pause(store):
+    safe, shield = make_shield(store)
+    shield.observe_source_event(
+        SourceEvent(
+            "new-snapshot",
+            SourceEventType.POSITION,
+            exchange_ts_ms=2_000,
+            payload={"event_subtype": "position_snapshot", "timestamp_source": "observed"},
+        )
+    )
+
+    result = shield.observe_source_event(
+        SourceEvent(
+            "old-snapshot",
+            SourceEventType.POSITION,
+            exchange_ts_ms=1_500,
+            payload={"event_subtype": "position_snapshot", "timestamp_source": "observed"},
+        )
+    )
+
+    assert not result.ok
+    assert safe.reason == SafeModeReason.OUT_OF_ORDER_EVENT
+
+
 def test_startup_reconcile_recovers_when_clean_and_pauses_on_mismatch(store):
     safe, shield = make_shield(store)
     assert shield.check_startup_reconcile([]).ok

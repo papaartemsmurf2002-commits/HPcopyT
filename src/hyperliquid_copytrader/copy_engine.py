@@ -32,6 +32,7 @@ class CopyResult:
     desired_state: DesiredState
     intents: list[FollowerIntent]
     blockers: list[str]
+    sizing: dict[str, object]
 
 
 class CopyEngine:
@@ -53,11 +54,16 @@ class CopyEngine:
         *,
         asset_meta: dict[str, AssetMeta],
         mids: dict[str, Decimal],
-    ) -> tuple[dict[str, Position], list[str]]:
+        source_account_value: Decimal | None = None,
+        follower_account_value: Decimal | None = None,
+    ) -> tuple[dict[str, Position], list[str], dict[str, object]]:
         targets: dict[str, Position] = {}
         blockers: list[str] = []
         allowlist = {symbol.upper() for symbol in self.risk.allowed_symbols}
-        scale = self.risk.equity_ratio if self.risk.equity_ratio is not None else self.risk.fixed_multiplier
+        scale, sizing = self._effective_scale(
+            source_account_value=source_account_value,
+            follower_account_value=follower_account_value,
+        )
 
         for coin, source_position in source_positions.items():
             coin_upper = coin.upper()
@@ -119,7 +125,66 @@ class CopyEngine:
                 f"target gross exposure {gross} exceeds cap {self.risk.max_gross_exposure_usd}"
             )
 
-        return targets, blockers
+        return targets, blockers, sizing
+
+    def _effective_scale(
+        self,
+        *,
+        source_account_value: Decimal | None,
+        follower_account_value: Decimal | None,
+    ) -> tuple[Decimal, dict[str, object]]:
+        base = self.risk.fixed_multiplier
+        sizing: dict[str, object] = {
+            "mode": "fixed_multiplier",
+            "fixed_multiplier": base,
+            "equity_ratio": self.risk.equity_ratio,
+            "balance_sizing_enabled": self.risk.balance_sizing_enabled,
+            "source_account_value": source_account_value,
+            "follower_account_value": follower_account_value,
+            "raw_balance_scale": None,
+            "balance_scale": None,
+            "max_balance_scale": self.risk.max_balance_scale,
+            "effective_scale": base,
+            "detail": "fixed multiplier without account-value scaling",
+        }
+        if self.risk.equity_ratio is not None:
+            sizing.update(
+                {
+                    "mode": "explicit_equity_ratio",
+                    "effective_scale": self.risk.equity_ratio,
+                    "detail": "HLCT_EQUITY_RATIO overrides automatic account-value sizing",
+                }
+            )
+            return self.risk.equity_ratio, sizing
+        if not self.risk.balance_sizing_enabled:
+            sizing["detail"] = "automatic account-value sizing disabled"
+            return base, sizing
+        if (
+            source_account_value is None
+            or follower_account_value is None
+            or source_account_value <= 0
+            or follower_account_value <= 0
+        ):
+            sizing.update(
+                {
+                    "mode": "fixed_multiplier_waiting_for_balances",
+                    "detail": "fresh source and follower accountValue snapshots are not both available",
+                }
+            )
+            return base, sizing
+        raw_balance_scale = follower_account_value / source_account_value
+        balance_scale = min(raw_balance_scale, self.risk.max_balance_scale)
+        effective_scale = base * balance_scale
+        sizing.update(
+            {
+                "mode": "balance_scaled",
+                "raw_balance_scale": raw_balance_scale,
+                "balance_scale": balance_scale,
+                "effective_scale": effective_scale,
+                "detail": "fixed multiplier scaled by follower/source accountValue",
+            }
+        )
+        return effective_scale, sizing
 
     @staticmethod
     def _gross_notional(
@@ -143,9 +208,15 @@ class CopyEngine:
         follower_positions: dict[str, Position],
         asset_meta: dict[str, AssetMeta],
         mids: dict[str, Decimal],
+        source_account_value: Decimal | None = None,
+        follower_account_value: Decimal | None = None,
     ) -> CopyResult:
-        target_positions, blockers = self.build_target_state(
-            source_positions, asset_meta=asset_meta, mids=mids
+        target_positions, blockers, sizing = self.build_target_state(
+            source_positions,
+            asset_meta=asset_meta,
+            mids=mids,
+            source_account_value=source_account_value,
+            follower_account_value=follower_account_value,
         )
         state_id = deterministic_cloid(
             "desired",
@@ -159,7 +230,7 @@ class CopyEngine:
             source_event_key=source_event_key,
             mode=self.mode,
             positions=target_positions,
-            reason="scaled source exposure",
+            reason=f"scaled source exposure via {sizing['mode']}",
             created_ms=now_ms(),
         )
         intents: list[FollowerIntent] = []
@@ -183,7 +254,12 @@ class CopyEngine:
                 elif intent.reason == "missing mid price":
                     blockers.append(f"{coin} missing positive mid price for follower delta")
             intents.extend(coin_intents)
-        return CopyResult(desired_state=desired, intents=intents, blockers=blockers)
+        return CopyResult(
+            desired_state=desired,
+            intents=intents,
+            blockers=blockers,
+            sizing=sizing,
+        )
 
     @staticmethod
     def _stable_target_positions(positions: dict[str, Position]) -> dict[str, dict[str, object]]:
@@ -244,7 +320,10 @@ class CopyEngine:
         if current_size != 0 and target_size != 0 and (current_size > 0) != (target_size > 0):
             close_side = "sell" if current_size > 0 else "buy"
             close_price = aggressive_ioc_price(
-                mid, is_buy=close_side == "buy", slippage_bps=self.risk.slippage_bps, sz_decimals=meta.sz_decimals
+                mid,
+                is_buy=close_side == "buy",
+                slippage_bps=self.risk.close_slippage_bps,
+                sz_decimals=meta.sz_decimals,
             )
             intents.append(
                 self._intent(
@@ -260,7 +339,10 @@ class CopyEngine:
             )
             open_side = "buy" if target_size > 0 else "sell"
             open_price = aggressive_ioc_price(
-                mid, is_buy=open_side == "buy", slippage_bps=self.risk.slippage_bps, sz_decimals=meta.sz_decimals
+                mid,
+                is_buy=open_side == "buy",
+                slippage_bps=self.risk.slippage_bps,
+                sz_decimals=meta.sz_decimals,
             )
             intents.append(
                 self._intent(
@@ -296,8 +378,12 @@ class CopyEngine:
             ]
         side = "buy" if delta > 0 else "sell"
         reducing = current_size != 0 and abs(target_size) < abs(current_size)
+        slippage_bps = self.risk.close_slippage_bps if reducing else self.risk.slippage_bps
         price = aggressive_ioc_price(
-            mid, is_buy=side == "buy", slippage_bps=self.risk.slippage_bps, sz_decimals=meta.sz_decimals
+            mid,
+            is_buy=side == "buy",
+            slippage_bps=slippage_bps,
+            sz_decimals=meta.sz_decimals,
         )
         action = IntentAction.REDUCE if reducing else IntentAction.OPEN
         return [

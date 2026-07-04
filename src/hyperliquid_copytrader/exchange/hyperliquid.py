@@ -117,6 +117,7 @@ class HyperliquidExecutionAdapter:
         try:
             state = self.info.user_state(self.account)
             open_orders = self.info.open_orders(self.account)
+            spot_state = self._spot_user_state()
             rate_limit = self._user_rate_limit()
             role = self._user_role()
             abstraction = self._user_abstraction()
@@ -124,7 +125,7 @@ class HyperliquidExecutionAdapter:
         except Exception as exc:
             blockers.append(f"Hyperliquid account query failed: {exc}")
             return blockers
-        blockers.extend(_validate_account_state(state))
+        blockers.extend(_validate_account_state(state, spot_state=spot_state))
         if not isinstance(open_orders, list):
             blockers.append("Hyperliquid open-orders query returned non-list response")
         blockers.extend(_validate_user_rate_limit(rate_limit))
@@ -143,6 +144,15 @@ class HyperliquidExecutionAdapter:
         if callable(post):
             return post("/info", {"type": "userRole", "user": self.account})
         raise RuntimeError("Hyperliquid SDK Info client does not expose userRole")
+
+    def _spot_user_state(self) -> Any:
+        spot_user_state = getattr(self.info, "spot_user_state", None)
+        if callable(spot_user_state):
+            return spot_user_state(self.account)
+        post = getattr(self.info, "post", None)
+        if callable(post):
+            return post("/info", {"type": "spotClearinghouseState", "user": self.account})
+        return None
 
     def _user_rate_limit(self) -> Any:
         user_rate_limit = getattr(self.info, "user_rate_limit", None)
@@ -494,6 +504,9 @@ def classify_action_response(
     effective_type = (action_type or response_type or "").lower()
     statuses = _action_statuses(response)
 
+    if _top_level_status_is_error(response):
+        return IntentStatus.REJECTED, "rejected", _total_filled_size(statuses)
+
     if statuses:
         if _statuses_have_error(statuses):
             return IntentStatus.REJECTED, "rejected", _total_filled_size(statuses)
@@ -533,16 +546,14 @@ def classify_action_response(
     text = str(response).lower()
     if "error" in text or "rejected" in text:
         return IntentStatus.REJECTED, "rejected", filled_size
-    if "filled" in text:
-        return IntentStatus.FILLED, "filled", filled_size
-    if "canceled" in text or "cancelled" in text:
-        return IntentStatus.CANCELED, "canceled", filled_size
     if effective_type in {"order", "cancel", "cancelbycloid", "cancel_by_cloid"}:
         return IntentStatus.ACKED, f"ambiguous_{effective_type}_response", filled_size
     return IntentStatus.ACKED, "acked", filled_size
 
 
 def classify_auth_probe_response(response: Any) -> tuple[IntentStatus, str]:
+    if _top_level_status_is_error(response):
+        return IntentStatus.REJECTED, "rejected"
     if _status_has_key_or_value(response, "error", "rejected"):
         return IntentStatus.REJECTED, "rejected"
     if isinstance(response, dict) and str(response.get("status", "")).lower() == "ok":
@@ -556,6 +567,8 @@ def classify_auth_probe_response(response: Any) -> tuple[IntentStatus, str]:
 def classify_schedule_cancel_response(
     response: Any, scheduled_time_ms: int | None
 ) -> tuple[IntentStatus, str]:
+    if _top_level_status_is_error(response):
+        return IntentStatus.REJECTED, "rejected"
     if _status_has_key_or_value(response, "error", "rejected"):
         return IntentStatus.REJECTED, "rejected"
     exchange_status = "dead_man_cleared" if scheduled_time_ms is None else "dead_man_scheduled"
@@ -567,7 +580,7 @@ def classify_schedule_cancel_response(
     return IntentStatus.REJECTED, "ambiguous_dead_man_response"
 
 
-def _validate_account_state(state: Any) -> list[str]:
+def _validate_account_state(state: Any, *, spot_state: Any = None) -> list[str]:
     blockers: list[str] = []
     if not isinstance(state, dict):
         return ["Hyperliquid account query returned non-object state"]
@@ -591,8 +604,31 @@ def _validate_account_state(state: Any) -> list[str]:
         blockers.append(f"Hyperliquid accountValue is not parseable: {exc}")
         return blockers
     if account_value <= 0:
-        blockers.append("Hyperliquid follower accountValue must be positive before exchange mode")
+        detail = "Hyperliquid follower accountValue must be positive before exchange mode"
+        spot_usdc = _spot_usdc_balance(spot_state)
+        if spot_usdc > 0:
+            detail += (
+                f"; spot USDC balance is {spot_usdc}, but perp margin accountValue is zero. "
+                "Transfer USDC from spot/unified balance to the perp/cross margin account."
+            )
+        blockers.append(detail)
     return blockers
+
+
+def _spot_usdc_balance(spot_state: Any) -> Decimal:
+    if not isinstance(spot_state, dict):
+        return Decimal("0")
+    balances = spot_state.get("balances")
+    if not isinstance(balances, list):
+        return Decimal("0")
+    total = Decimal("0")
+    for balance in balances:
+        if not isinstance(balance, dict):
+            continue
+        if str(balance.get("coin", "")).upper() != "USDC":
+            continue
+        total += parse_decimal(balance.get("total"))
+    return total
 
 
 def _margin_summary(state: dict[str, Any]) -> dict[str, Any] | None:
@@ -710,6 +746,8 @@ def _account_abstraction_mode(value: Any) -> str | None:
 
 
 def classify_leverage_response(response: Any) -> tuple[IntentStatus, str]:
+    if _top_level_status_is_error(response):
+        return IntentStatus.REJECTED, "rejected"
     text = str(response).lower()
     if "error" in text or "rejected" in text:
         return IntentStatus.REJECTED, "rejected"
@@ -778,6 +816,15 @@ def _status_has_key_or_value(value: Any, *needles: str) -> bool:
     return any(needle in str(value).lower() for needle in lowered_needles)
 
 
+def _top_level_status_is_error(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    status = value.get("status")
+    if not isinstance(status, str):
+        return False
+    return status.strip().lower() in {"err", "error", "failed", "rejected"}
+
+
 def _total_filled_size(value: Any) -> Decimal | None:
     sizes = _filled_sizes(value)
     if not sizes:
@@ -812,17 +859,28 @@ def classify_order_status(payload: Any) -> tuple[IntentStatus | None, str]:
     statuses = [value.lower() for value in _status_strings(payload)]
     if not statuses:
         return None, "unknown"
-    if any("filled" in status for status in statuses):
-        return IntentStatus.FILLED, _first_matching(statuses, "filled")
     if any("rejected" in status for status in statuses):
         return IntentStatus.REJECTED, _first_matching(statuses, "rejected")
-    if any("canceled" in status or "cancelled" in status for status in statuses):
-        return IntentStatus.CANCELED, _first_matching(statuses, "cancel")
+    if any(_is_canceled_order_status(status) for status in statuses):
+        return IntentStatus.CANCELED, _first_canceled_order_status(statuses)
+    if any("filled" in status for status in statuses):
+        return IntentStatus.FILLED, _first_matching(statuses, "filled")
     if any(status in {"open", "resting", "triggered", "active"} for status in statuses):
         return IntentStatus.ACKED, _first_matching(statuses, "open", "resting", "triggered", "active")
     if any(status in {"unknown", "missing", "notfound", "not_found"} for status in statuses):
         return None, _first_matching(statuses, "unknown", "missing", "not")
     return None, statuses[0]
+
+
+def _is_canceled_order_status(status: str) -> bool:
+    return "canceled" in status or "cancelled" in status or status == "scheduledcancel"
+
+
+def _first_canceled_order_status(statuses: list[str]) -> str:
+    for status in statuses:
+        if _is_canceled_order_status(status):
+            return status
+    return statuses[0] if statuses else ""
 
 
 def _status_strings(value: Any) -> list[str]:
@@ -867,6 +925,7 @@ class FakeExecutionAdapter:
     scheduled_cancel_times: list[int | None] = field(default_factory=list)
     delay_s: float = 0.0
     auth_probe_delay_s: float = 0.0
+    account_value: Decimal = Decimal("1000")
 
     def account_preflight(self) -> list[str]:
         return list(self.preflight_blockers)
@@ -1033,5 +1092,10 @@ class FakeExecutionAdapter:
             open_orders=list(self.open_orders),
             observed_ms=observed,
             source="fake",
-            payload={},
+            payload={
+                "clearinghouseState": {
+                    "marginSummary": {"accountValue": self.account_value},
+                    "crossMarginSummary": {"accountValue": self.account_value},
+                }
+            },
         )

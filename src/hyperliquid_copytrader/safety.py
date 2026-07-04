@@ -97,15 +97,29 @@ class ConsistencyShield:
         if already_seen:
             return ShieldResult(True, "deduped", SafeModeReason.DUPLICATE_EVENT, event.idempotency_key)
 
-        previous = self.last_event_ts_by_key.get(event.event_type.value)
+        ordering_key = self._source_event_ordering_key(event)
+        previous = self.last_event_ts_by_key.get(ordering_key)
         if previous is not None and event.exchange_ts_ms and event.exchange_ts_ms < previous:
-            detail = f"{event.idempotency_key} older than prior {previous}"
+            detail = f"{event.idempotency_key} older than prior {previous} on {ordering_key}"
             self.safe_mode.trip(SafeModeReason.OUT_OF_ORDER_EVENT, detail)
             return ShieldResult(False, "paused", SafeModeReason.OUT_OF_ORDER_EVENT, detail)
 
         if event.exchange_ts_ms:
-            self.last_event_ts_by_key[event.event_type.value] = event.exchange_ts_ms
+            self.last_event_ts_by_key[ordering_key] = event.exchange_ts_ms
         return ShieldResult(True, "accepted", SafeModeReason.NONE, "")
+
+    @staticmethod
+    def _source_event_ordering_key(event: SourceEvent) -> str:
+        timestamp_source = str(event.payload.get("timestamp_source") or "exchange").lower()
+        if timestamp_source not in {"exchange", "observed"}:
+            timestamp_source = "exchange"
+        stream = str(event.payload.get("channel") or event.payload.get("event_subtype") or event.event_type.value)
+        stream = stream.strip().lower()
+        if ":" in stream:
+            stream = stream.split(":", 1)[0]
+        if not stream:
+            stream = event.event_type.value
+        return f"{event.event_type.value}:{timestamp_source}:{stream}"
 
     def check_startup_reconcile(self, mismatches: list[str]) -> ShieldResult:
         if not mismatches:

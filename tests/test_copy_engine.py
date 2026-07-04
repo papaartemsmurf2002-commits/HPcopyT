@@ -43,6 +43,24 @@ def test_copy_engine_does_not_invent_leverage_when_source_omits_it(base_config):
     assert result.desired_state.positions["BTC"].leverage is None
 
 
+def test_copy_engine_automatically_scales_to_follower_account_value(base_config):
+    engine = CopyEngine(base_config.risk, Mode.TESTNET, follower_account="0xf0")
+    result = engine.plan(
+        source_event_key="source-balanced",
+        source_positions={"BTC": Position("BTC", Decimal("1"), leverage=2)},
+        follower_positions={},
+        asset_meta={"BTC": AssetMeta("BTC", 5)},
+        mids={"BTC": Decimal("50000")},
+        source_account_value=Decimal("100000"),
+        follower_account_value=Decimal("1000"),
+    )
+
+    assert result.blockers == []
+    assert result.sizing["mode"] == "balance_scaled"
+    assert result.sizing["effective_scale"] == Decimal("0.0010")
+    assert result.desired_state.positions["BTC"].size == Decimal("0.00100")
+
+
 def test_copy_engine_blocks_source_leverage_above_exchange_max(base_config):
     engine = CopyEngine(base_config.risk, Mode.SHADOW, follower_account="0xf0")
     result = engine.plan(
@@ -67,6 +85,24 @@ def test_copy_engine_closes_before_opening_opposite_side(base_config):
     )
     assert [intent.action for intent in result.intents] == [IntentAction.CLOSE, IntentAction.OPEN]
     assert result.intents[0].reduce_only is True
+    assert result.intents[0].price == Decimal("2500")
+    assert result.intents[1].price == Decimal("49875")
+
+
+def test_copy_engine_does_not_close_when_follower_was_never_open(base_config):
+    engine = CopyEngine(base_config.risk, Mode.TESTNET, follower_account="0xf0")
+
+    result = engine.plan(
+        source_event_key="source-flat",
+        source_positions={},
+        follower_positions={},
+        asset_meta={"BTC": AssetMeta("BTC", 5)},
+        mids={"BTC": Decimal("50000")},
+    )
+
+    assert result.blockers == []
+    assert result.intents == []
+    assert result.desired_state.positions == {}
 
 
 def test_copy_engine_blocks_unsupported_symbol(base_config):

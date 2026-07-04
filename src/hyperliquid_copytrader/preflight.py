@@ -6,7 +6,7 @@ from decimal import Decimal
 from ipaddress import ip_address
 from typing import Protocol
 
-from .config import AppConfig
+from .config import MAX_ADDRESS_ANALYSIS_PAGES, MAX_LEADERBOARD_ROWS, AppConfig
 from .models import Mode
 
 
@@ -86,10 +86,22 @@ def build_preflight_report(
     if not config.risk.allowed_symbols:
         blockers.append("at least one allowed symbol is required")
 
+    for index, assignment in enumerate(config.subaccount_assignments):
+        label = assignment.slot or f"assignment-{index + 1}"
+        if not assignment.slot:
+            blockers.append(f"subaccount assignment {index + 1} slot is required")
+        if not _valid_address(assignment.subaccount):
+            blockers.append(f"subaccount assignment {label} subaccount must be a 42-character hex address")
+        if not _valid_address(assignment.source_wallet):
+            blockers.append(f"subaccount assignment {label} source wallet must be a 42-character hex address")
+
     if config.risk.fixed_multiplier <= 0 and (
         config.risk.equity_ratio is None or config.risk.equity_ratio <= 0
     ):
         blockers.append("fixed multiplier or equity ratio must be positive")
+
+    if config.risk.max_balance_scale <= Decimal("0"):
+        blockers.append("max balance scale must be positive")
 
     if config.risk.max_notional_usd <= Decimal("0"):
         blockers.append("max notional cap must be nonzero")
@@ -114,6 +126,12 @@ def build_preflight_report(
 
     if config.risk.slippage_bps >= Decimal("10000"):
         blockers.append("slippage bps must be below 10000")
+
+    if config.risk.close_slippage_bps < Decimal("0"):
+        blockers.append("close slippage bps cannot be negative")
+
+    if config.risk.close_slippage_bps >= Decimal("10000"):
+        blockers.append("close slippage bps must be below 10000")
 
     if config.risk.stale_source_ms <= 0:
         blockers.append("stale source threshold must be positive")
@@ -165,6 +183,69 @@ def build_preflight_report(
     if config.ops.runtime_lease_ttl_ms <= 0:
         blockers.append("runtime lease TTL must be positive")
 
+    if config.ops.dashboard_security_audit_ttl_ms <= 0:
+        blockers.append("dashboard security audit TTL must be positive")
+
+    if config.ops.source_reaction_queue_size <= 0:
+        blockers.append("source reaction queue size must be positive")
+
+    if config.ops.source_websocket_idle_timeout_ms <= 0:
+        blockers.append("source websocket idle timeout must be positive")
+
+    if config.ops.source_websocket_idle_timeout_ms >= 60_000:
+        blockers.append("source websocket idle timeout must be below Hyperliquid's 60s heartbeat window")
+
+    if config.ops.source_websocket_heartbeat_timeout_ms <= 0:
+        blockers.append("source websocket heartbeat timeout must be positive")
+
+    if config.ops.connection_siren_after_ms <= 0:
+        blockers.append("connection siren threshold must be positive")
+
+    if config.ops.source_websocket_reconnect_attempts < 0:
+        blockers.append("source websocket reconnect attempts cannot be negative")
+
+    if config.ops.source_websocket_reconnect_backoff_ms < 0:
+        blockers.append("source websocket reconnect backoff cannot be negative")
+
+    if config.ops.source_fill_backfill_lookback_ms < 0:
+        blockers.append("source fill backfill lookback cannot be negative")
+
+    if config.ops.source_fill_backfill_overlap_ms < 0:
+        blockers.append("source fill backfill overlap cannot be negative")
+
+    if config.ops.source_fill_backfill_max_pages <= 0:
+        blockers.append("source fill backfill max pages must be positive")
+
+    if config.leaderboard.enabled:
+        if not config.leaderboard.url.startswith(("https://", "http://")):
+            blockers.append("leaderboard URL must be an HTTP(S) URL")
+        if config.leaderboard.cache_ttl_ms <= 0:
+            blockers.append("leaderboard cache TTL must be positive")
+        if config.leaderboard.timeout_s <= 0:
+            blockers.append("leaderboard timeout must be positive")
+        if config.leaderboard.min_volume_usd < Decimal("0"):
+            blockers.append("leaderboard minimum volume cannot be negative")
+        if config.leaderboard.limit <= 0:
+            blockers.append("leaderboard limit must be positive")
+        if config.leaderboard.limit > MAX_LEADERBOARD_ROWS:
+            blockers.append(f"leaderboard limit cannot exceed {MAX_LEADERBOARD_ROWS}")
+
+    if config.address_analytics.enabled:
+        if not config.address_analytics.url.startswith(("https://", "http://")):
+            blockers.append("address analytics URL must be an HTTP(S) URL")
+        if config.address_analytics.cache_ttl_ms <= 0:
+            blockers.append("address analytics cache TTL must be positive")
+        if config.address_analytics.timeout_s <= 0:
+            blockers.append("address analytics timeout must be positive")
+        if config.address_analytics.window_days <= 0:
+            blockers.append("address analytics window days must be positive")
+        if config.address_analytics.max_pages <= 0:
+            blockers.append("address analytics max pages must be positive")
+        if config.address_analytics.max_pages > MAX_ADDRESS_ANALYSIS_PAGES:
+            blockers.append(
+                f"address analytics max pages cannot exceed {MAX_ADDRESS_ANALYSIS_PAGES}"
+            )
+
     if config.port <= 0 or config.port > 65535:
         blockers.append("GUI port must be between 1 and 65535")
 
@@ -176,12 +257,20 @@ def build_preflight_report(
 
     if config.mode in {Mode.TESTNET, Mode.LIVE}:
         follower_address_valid = _valid_address(config.exchange.follower_account_address)
+        api_wallet_address_valid = _valid_address(config.exchange.api_wallet_address)
         source_address_valid = _valid_address(config.source_wallet)
         vault_address_valid = _valid_address(config.exchange.vault_address)
         if not _valid_address(config.exchange.follower_account_address):
             blockers.append("follower account address is required for exchange modes")
         elif _same_address(config.exchange.follower_account_address, config.source_wallet):
             blockers.append("follower account must not be the source wallet")
+        if config.exchange.api_wallet_address:
+            if not api_wallet_address_valid:
+                blockers.append("api wallet address must be a 42-character hex address when configured")
+            elif source_address_valid and _same_address(
+                config.exchange.api_wallet_address, config.source_wallet
+            ):
+                blockers.append("api wallet address must not be the source wallet")
         if not config.exchange.api_private_key:
             blockers.append("api private key is required for exchange modes")
         elif not _valid_private_key(config.exchange.api_private_key):
@@ -194,6 +283,10 @@ def build_preflight_report(
             )
             if signer_error:
                 blockers.append(f"api private key could not be loaded: {signer_error}")
+            elif api_wallet_address_valid and not _same_address(
+                signer_address or "", config.exchange.api_wallet_address
+            ):
+                blockers.append("api private key does not match HLCT_API_WALLET_ADDRESS")
             elif source_address_valid and _same_address(signer_address or "", config.source_wallet):
                 blockers.append("api signer wallet must not be the source wallet")
             elif vault_address_valid and _same_address(
@@ -231,9 +324,6 @@ def build_preflight_report(
         if config.risk.max_gross_exposure_usd < Decimal("10"):
             blockers.append("exchange modes require max gross exposure cap of at least $10")
 
-    if config.mode == Mode.TESTNET and not config.exchange.testnet_enable:
-        blockers.append("testnet mode requires HLCT_TESTNET_ENABLE=true")
-
     if config.mode == Mode.LIVE:
         if not config.exchange.live_enable:
             blockers.append("live mode requires HLCT_LIVE_ENABLE=true")
@@ -246,16 +336,10 @@ def build_preflight_report(
         warnings.append("api key is configured but this mode will not send exchange actions")
 
     if config.risk.equity_ratio is not None:
-        if config.mode in {Mode.TESTNET, Mode.LIVE}:
-            blockers.append(
-                "HLCT_EQUITY_RATIO is disabled for exchange modes until fresh source/follower "
-                "equity snapshot sizing is implemented; use HLCT_FIXED_MULTIPLIER"
-            )
-        else:
-            warnings.append(
-                "HLCT_EQUITY_RATIO is treated as an explicit offline scale override; "
-                "dynamic source/follower equity sizing is not implemented"
-            )
+        warnings.append(
+            "HLCT_EQUITY_RATIO is an explicit scale override and disables automatic "
+            "source/follower accountValue balance sizing"
+        )
 
     if client is not None and config.mode in {Mode.TESTNET, Mode.LIVE}:
         try:

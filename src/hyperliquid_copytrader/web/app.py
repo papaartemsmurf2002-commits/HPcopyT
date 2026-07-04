@@ -6,11 +6,13 @@ from hmac import compare_digest
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Form, HTTPException, Request, status as http_status
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from ..address_analysis import AddressAnalysisService, valid_address
 from ..config import load_config
+from ..leaderboard import LeaderboardService
 from ..models import Mode, SafeModeReason
 from ..service import CopyTraderService
 
@@ -38,16 +40,16 @@ def _assert_control_allowed(request: Request, token: str = "") -> None:
     origin = request.headers.get("origin")
     referer = request.headers.get("referer")
     if origin and not _origin_matches_request(request, origin):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "cross-origin control request blocked")
+        raise HTTPException(http_status.HTTP_403_FORBIDDEN, "cross-origin control request blocked")
     if not origin and referer and not _origin_matches_request(request, referer):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "cross-origin control request blocked")
+        raise HTTPException(http_status.HTTP_403_FORBIDDEN, "cross-origin control request blocked")
     if not origin and not referer and not _client_is_local(request):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "control request missing same-origin evidence")
+        raise HTTPException(http_status.HTTP_403_FORBIDDEN, "control request missing same-origin evidence")
     if configured_token:
         header_token = request.headers.get("x-operator-token", "")
         candidate = token or header_token
         if not compare_digest(candidate, configured_token):
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "operator token required")
+            raise HTTPException(http_status.HTTP_403_FORBIDDEN, "operator token required")
 
 
 def _control_failure_reason(service: CopyTraderService, exc: Exception) -> SafeModeReason:
@@ -76,6 +78,7 @@ def _run_control(request: Request, control_name: str, action: Callable[[], objec
             service.shield.exchange_error(detail)
         else:
             service.safe_mode.trip(reason, detail)
+    service.invalidate_security_audit_cache()
     return RedirectResponse("/", status_code=303)
 
 
@@ -84,6 +87,8 @@ def create_app() -> FastAPI:
     service = CopyTraderService(config)
     app = FastAPI(title="Hyperliquid Copytrader", docs_url=None, redoc_url=None)
     app.state.service = service
+    app.state.leaderboard = LeaderboardService(config.leaderboard)
+    app.state.address_analysis = AddressAnalysisService(config.address_analytics)
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request) -> HTMLResponse:
@@ -97,8 +102,35 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/api/status")
-    def status() -> dict:
-        return app.state.service.dashboard()
+    def status(include_recent: bool = True) -> dict:
+        return app.state.service.dashboard(include_recent=include_recent)
+
+    @app.get("/api/readiness")
+    def readiness() -> dict:
+        return app.state.service.readiness()
+
+    @app.get("/api/leaderboard")
+    def leaderboard(force_refresh: bool = False) -> dict:
+        return app.state.leaderboard.snapshot(force_refresh=force_refresh)
+
+    @app.get("/api/address-analysis")
+    def address_analysis(
+        address: str,
+        force_refresh: bool = False,
+        window_days: int | None = None,
+    ) -> dict:
+        normalized = address.strip().lower()
+        if not valid_address(normalized):
+            raise HTTPException(422, "invalid address")
+        return app.state.address_analysis.analyze(
+            normalized,
+            force_refresh=force_refresh,
+            window_days=window_days,
+        )
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def metrics() -> str:
+        return app.state.service.metrics_text()
 
     @app.post("/controls/pause")
     def pause(
@@ -145,6 +177,20 @@ def create_app() -> FastAPI:
             request,
             "testnet-smoke",
             lambda: app.state.service.testnet_smoke(coin=coin, size=Decimal(size)),
+        )
+
+    @app.post("/controls/testnet-active-smoke")
+    def testnet_active_smoke(
+        request: Request,
+        coin: str = Form("BTC"),
+        size: str = Form("0.0001"),
+        operator_token: str = Form(""),
+    ) -> RedirectResponse:
+        _assert_control_allowed(request, operator_token)
+        return _run_control(
+            request,
+            "testnet-active-smoke",
+            lambda: app.state.service.testnet_active_smoke(coin=coin, size=Decimal(size)),
         )
 
     return app

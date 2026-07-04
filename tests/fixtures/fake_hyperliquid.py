@@ -20,6 +20,8 @@ class FakeInfoClient:
             "marginSummary": {"accountValue": "1000"},
         }
         self.open_orders: list[dict[str, Any]] = []
+        self.fills: list[dict[str, Any]] = []
+        self.twap_slice_fills: list[dict[str, Any]] = []
         self.mids = {"BTC": "50000", "ETH": "3000", "SOL": "150"}
         self.meta = {
             "universe": [
@@ -40,6 +42,22 @@ class FakeInfoClient:
             return self.mids
         if request_type == "meta":
             return self.meta
+        if request_type == "userFillsByTime":
+            start = int(payload.get("startTime") or 0)
+            end = int(payload.get("endTime") or 2**63 - 1)
+            return [
+                fill
+                for fill in self.fills
+                if start <= int(fill.get("time") or 0) <= end
+            ]
+        if request_type == "userTwapSliceFillsByTime":
+            start = int(payload.get("startTime") or 0)
+            end = int(payload.get("endTime") or 2**63 - 1)
+            return [
+                fill
+                for fill in self.twap_slice_fills
+                if start <= int((fill.get("fill") or {}).get("time") or fill.get("time") or 0) <= end
+            ]
         if request_type == "userRateLimit":
             return {"nRequestsUsed": 0}
         raise AssertionError(f"unexpected info request {payload}")

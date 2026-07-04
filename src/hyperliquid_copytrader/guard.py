@@ -138,21 +138,6 @@ class ExecutionGuard:
                 f"{coin} notional {notional} exceeds cap {self.risk.max_notional_usd}",
             )
 
-        max_buy = mid * (Decimal("1") + self.risk.slippage_bps / Decimal("10000"))
-        min_sell = mid * (Decimal("1") - self.risk.slippage_bps / Decimal("10000"))
-        if intent.side == "buy" and intent.price > max_buy:
-            return GuardDecision(
-                False,
-                SafeModeReason.RISK_LIMIT,
-                f"{coin} buy price {intent.price} exceeds slippage bound {max_buy}",
-            )
-        if intent.side == "sell" and intent.price < min_sell:
-            return GuardDecision(
-                False,
-                SafeModeReason.RISK_LIMIT,
-                f"{coin} sell price {intent.price} below slippage bound {min_sell}",
-            )
-
         current = projected_positions.get(coin, Position(coin=coin, size=Decimal("0")))
         signed_delta = intent.size if intent.side == "buy" else -intent.size
         next_size = current.size + signed_delta
@@ -162,6 +147,21 @@ class ExecutionGuard:
                 SafeModeReason.RISK_LIMIT,
                 f"{coin} reduce-only intent would increase exposure from {current.size} to {next_size}",
             )
+        if not intent.reduce_only and intent.action == IntentAction.OPEN:
+            max_buy = mid * (Decimal("1") + self.risk.slippage_bps / Decimal("10000"))
+            min_sell = mid * (Decimal("1") - self.risk.slippage_bps / Decimal("10000"))
+            if intent.side == "buy" and intent.price > max_buy:
+                return GuardDecision(
+                    False,
+                    SafeModeReason.RISK_LIMIT,
+                    f"{coin} buy price {intent.price} exceeds slippage bound {max_buy}",
+                )
+            if intent.side == "sell" and intent.price < min_sell:
+                return GuardDecision(
+                    False,
+                    SafeModeReason.RISK_LIMIT,
+                    f"{coin} sell price {intent.price} below slippage bound {min_sell}",
+                )
         projected_notional = abs(next_size) * mid
         if projected_notional > self.risk.max_notional_usd:
             return GuardDecision(

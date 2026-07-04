@@ -18,6 +18,7 @@ from hyperliquid_copytrader.models import (
     Mode,
     OpenOrder,
     Position,
+    ReconcileSnapshot,
     SafeModeReason,
     now_ms,
 )
@@ -88,6 +89,94 @@ class AmbiguousLeverageAdapter(FakeExecutionAdapter):
 class RaisingLimitOrderAdapter(FakeExecutionAdapter):
     def place_limit_order(self, **kwargs) -> ExecutionReport:
         raise RuntimeError("limit placement exploded")
+
+
+class RejectingCancelAdapter(FakeExecutionAdapter):
+    def cancel_by_cloid(self, coin: str, cloid: str) -> ExecutionReport:
+        report = ExecutionReport(
+            report_id=deterministic_cloid("rejected-cancel", cloid, len(self.reports)),
+            intent_id="cancel:" + cloid,
+            cloid=cloid,
+            status=IntentStatus.REJECTED,
+            exchange_status="cancel_rejected",
+            exchange_ts_ms=now_ms(),
+            payload={"coin": coin, "cloid": cloid, "error": "cancel rejected"},
+        )
+        self.status_by_cloid[cloid] = {"status": "open", "order": {"cloid": cloid}}
+        self.reports.append(report)
+        return report
+
+
+class FillingActiveSmokeAdapter(FakeExecutionAdapter):
+    def __init__(self):
+        super().__init__()
+        self.balance = Decimal("516.401359")
+
+    def place_limit_order(
+        self,
+        *,
+        coin: str,
+        side: str,
+        size: Decimal,
+        price: Decimal,
+        cloid: str,
+        reduce_only: bool = False,
+        tif: str = "Gtc",
+    ) -> ExecutionReport:
+        if side == "buy" and not reduce_only:
+            self.positions[coin] = Position(coin=coin, size=size, entry_px=price, updated_ms=now_ms())
+        elif side == "sell" and reduce_only:
+            self.positions.pop(coin, None)
+            self.balance -= Decimal("0.012345")
+        report = ExecutionReport(
+            report_id=deterministic_cloid("active-fill", cloid, len(self.reports)),
+            intent_id="limit:" + cloid,
+            cloid=cloid,
+            status=IntentStatus.FILLED,
+            exchange_status="filled",
+            exchange_ts_ms=now_ms(),
+            payload={
+                "coin": coin,
+                "side": side,
+                "size": size,
+                "price": price,
+                "tif": tif,
+                "reduce_only": reduce_only,
+                "expected_size": size,
+                "filled_size": size,
+            },
+        )
+        self.status_by_cloid[cloid] = {"status": "filled"}
+        self.reports.append(report)
+        return report
+
+    def reconcile(self) -> ReconcileSnapshot:
+        observed = now_ms()
+        return ReconcileSnapshot(
+            snapshot_id=deterministic_cloid("active-reconcile", observed, self.balance, self.positions),
+            account=self.account,
+            positions=dict(self.positions),
+            open_orders=[],
+            observed_ms=observed,
+            source="fake",
+            payload={
+                "clearinghouseState": {
+                    "marginSummary": {
+                        "accountValue": self.balance,
+                        "totalNtlPos": "0.0" if not self.positions else "11",
+                        "totalRawUsd": self.balance,
+                    },
+                    "crossMarginSummary": {
+                        "accountValue": self.balance,
+                        "totalNtlPos": "0.0" if not self.positions else "11",
+                        "totalRawUsd": self.balance,
+                    },
+                    "assetPositions": [],
+                    "withdrawable": self.balance,
+                },
+                "openOrders": [],
+            },
+        )
 
 
 class PartialFillAdapter(FakeExecutionAdapter):
@@ -163,6 +252,14 @@ def append_corrupt_desired(store, *, mode=Mode.TESTNET):
             )
 
 
+def test_service_uses_configured_info_timeout_for_default_source_client(base_config, store):
+    config = replace(base_config, ops=OpsConfig(info_timeout_s=Decimal("2.5")))
+
+    service = CopyTraderService(config, store=store)
+
+    assert service.info_client.timeout_s == 2.5
+
+
 def test_shadow_mode_observes_and_emits_intents_without_execution(base_config, store):
     service = CopyTraderService(base_config, store=store, info_client=FakeInfoClient())
     result = service.run_once()
@@ -170,6 +267,38 @@ def test_shadow_mode_observes_and_emits_intents_without_execution(base_config, s
     assert store.count("source_events") == 1
     assert store.count("follower_intents") == 1
     assert store.count("execution_reports") == 0
+
+
+def test_exchange_cycle_uses_source_and_follower_account_value_for_sizing(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        risk=replace(
+            base_config.risk,
+            max_notional_usd=Decimal("100000"),
+            max_gross_exposure_usd=Decimal("100000"),
+        ),
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = FakeExecutionAdapter(account_value=Decimal("100"))
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=adapter,
+    )
+
+    result = service.run_once()
+    dashboard = service.dashboard()
+
+    assert result["desired_state"]["positions"]["BTC"]["size"] == "0.01"
+    assert dashboard["sizing"]["mode"] == "balance_scaled"
+    assert dashboard["sizing"]["source_account_value"] == "1000"
+    assert dashboard["sizing"]["follower_account_value"] == "100"
 
 
 def test_shadow_pending_intents_do_not_block_later_testnet_run(base_config, store):
@@ -1029,6 +1158,72 @@ def test_testnet_mode_is_env_gated(base_config, store):
     assert service.safe_mode.enabled
 
 
+def test_testnet_startup_auto_clears_dead_man_volume_gate(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    detail = (
+        "{'scheduled_time_ms': 123, 'response': {'status': 'err', "
+        "'response': 'Cannot set scheduled cancel time until enough volume traded. "
+        "Required: $1000000. Traded: $81484.85.'}}"
+    )
+    first = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=FakeExecutionAdapter(),
+    )
+    first.safe_mode.trip(SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE, detail)
+
+    second = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=FakeExecutionAdapter(),
+    )
+
+    assert not second.safe_mode.enabled
+    assert second.safe_mode.reason == SafeModeReason.NONE
+    assert store.latest_safe_mode()["detail"] == "auto-cleared testnet-only scheduleCancel volume rejection"
+
+
+def test_live_startup_keeps_dead_man_volume_gate_safe_mode(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.LIVE,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            live_enable=True,
+            confirm_mainnet_live=True,
+        ),
+    )
+    detail = "Cannot set scheduled cancel time until enough volume traded."
+    first = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=FakeExecutionAdapter(),
+    )
+    first.safe_mode.trip(SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE, detail)
+
+    second = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=FakeExecutionAdapter(),
+    )
+
+    assert second.safe_mode.enabled
+    assert second.safe_mode.reason == SafeModeReason.AMBIGUOUS_EXCHANGE_RESPONSE
+
+
 def test_exchange_preflight_runs_signed_auth_probe_once_per_cooldown(base_config, store):
     config = replace(
         base_config,
@@ -1171,6 +1366,61 @@ def test_testnet_smoke_places_cancels_and_reconciles_when_gated(base_config, sto
     assert store.count("execution_reports") == 5
 
 
+def test_testnet_smoke_continues_when_dead_man_schedule_fails(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = FakeExecutionAdapter(schedule_cancel_status=IntentStatus.REJECTED)
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=adapter,
+    )
+    result = service.testnet_smoke("BTC")
+    assert result["dead_man"]["status"] == "rejected"
+    assert result["place"]["status"] == "acked"
+    assert result["cancel"]["status"] == "canceled"
+    assert result["dead_man_clear"] is None
+    assert result["safe_mode"]["reason"] == "none"
+
+
+def test_testnet_active_smoke_fills_closes_and_validates_balance_delta(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = FillingActiveSmokeAdapter()
+    service = CopyTraderService(
+        config,
+        store=store,
+        info_client=FakeInfoClient(),
+        execution_adapter=adapter,
+    )
+
+    result = service.testnet_active_smoke("BTC")
+
+    assert result["passed"] is True
+    assert result["entry"]["status"] == "filled"
+    assert result["exit"]["status"] == "filled"
+    assert result["after_reconcile"]["positions"] == {}
+    assert result["after_reconcile"]["open_orders"] == []
+    assert Decimal(result["balance_delta"]) != Decimal("0")
+    assert result["safe_mode"]["enabled"] is False
+    assert store.pending_intent_count(Mode.TESTNET) == 0
+
+
 def test_testnet_smoke_market_data_failure_trips_rest_lag(base_config, store):
     config = replace(
         base_config,
@@ -1303,6 +1553,28 @@ def test_testnet_smoke_records_timeout_but_still_attempts_cancel(base_config, st
     assert service.safe_mode.reason.value == "order_timeout"
 
 
+def test_testnet_smoke_cancel_reject_trips_cancel_reject(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.TESTNET,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            testnet_enable=True,
+        ),
+    )
+    adapter = RejectingCancelAdapter(forced_status=IntentStatus.ACKED)
+    service = CopyTraderService(config, store=store, info_client=FakeInfoClient(), execution_adapter=adapter)
+
+    result = service.testnet_smoke("BTC")
+
+    assert result["place"]["status"] == "acked"
+    assert result["cancel"]["status"] == "rejected"
+    assert result["safe_mode"]["enabled"] is True
+    assert service.safe_mode.reason == SafeModeReason.CANCEL_REJECT
+    assert "status=open" in service.safe_mode.detail
+
+
 def test_testnet_smoke_place_exception_records_report_and_skips_cancel(base_config, store):
     config = replace(
         base_config,
@@ -1375,6 +1647,12 @@ def test_testnet_smoke_refuses_non_testnet(base_config, store):
     service = CopyTraderService(base_config, store=store, info_client=FakeInfoClient())
     with pytest.raises(RuntimeError):
         service.testnet_smoke("BTC")
+
+
+def test_testnet_active_smoke_refuses_non_testnet(base_config, store):
+    service = CopyTraderService(base_config, store=store, info_client=FakeInfoClient())
+    with pytest.raises(RuntimeError):
+        service.testnet_active_smoke("BTC")
 
 
 def test_exchange_mode_refuses_restart_with_unresolved_prior_intent(base_config, store):
@@ -1776,7 +2054,7 @@ def test_exchange_order_arms_and_clears_dead_man_cancel(base_config, store):
     assert adapter.scheduled_cancel_times[-1] is None
 
 
-def test_exchange_order_blocks_when_dead_man_schedule_fails(base_config, store):
+def test_testnet_order_continues_when_dead_man_schedule_fails(base_config, store):
     config = replace(
         base_config,
         mode=Mode.TESTNET,
@@ -1784,6 +2062,32 @@ def test_exchange_order_blocks_when_dead_man_schedule_fails(base_config, store):
             follower_account_address="0xf000000000000000000000000000000000000000",
             api_private_key="0x" + "1" * 64,
             testnet_enable=True,
+        ),
+    )
+    info = FakeInfoClient()
+    info.state["assetPositions"][0]["position"].pop("leverage", None)
+    adapter = FakeExecutionAdapter(
+        forced_status=IntentStatus.FILLED,
+        schedule_cancel_status=IntentStatus.REJECTED,
+    )
+    service = CopyTraderService(config, store=store, info_client=info, execution_adapter=adapter)
+
+    result = service.run_once()
+
+    assert [report["exchange_status"] for report in result["reports"]] == ["rejected", "filled"]
+    assert len(adapter.reports) == 1
+    assert service.safe_mode.reason == SafeModeReason.NONE
+
+
+def test_live_order_blocks_when_dead_man_schedule_fails(base_config, store):
+    config = replace(
+        base_config,
+        mode=Mode.LIVE,
+        exchange=ExchangeConfig(
+            follower_account_address="0xf000000000000000000000000000000000000000",
+            api_private_key="0x" + "1" * 64,
+            live_enable=True,
+            confirm_mainnet_live=True,
         ),
     )
     info = FakeInfoClient()

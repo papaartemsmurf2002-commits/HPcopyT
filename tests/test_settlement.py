@@ -97,6 +97,7 @@ class AccountPreflightInfo:
         role: Any | None = None,
         abstraction: Any | None = None,
         dex_abstraction: Any | None = None,
+        spot_state: Any | None = None,
     ):
         self.state = (
             {
@@ -117,6 +118,7 @@ class AccountPreflightInfo:
         self.role = {"role": "user"} if role is None else role
         self.abstraction = "disabled" if abstraction is None else abstraction
         self.dex_abstraction = False if dex_abstraction is None else dex_abstraction
+        self.spot_state = {"balances": []} if spot_state is None else spot_state
         self.calls: list[tuple[str, str]] = []
 
     def user_state(self, address: str):
@@ -126,6 +128,10 @@ class AccountPreflightInfo:
     def open_orders(self, address: str):
         self.calls.append(("open_orders", address))
         return self.open_orders_response
+
+    def spot_user_state(self, address: str):
+        self.calls.append(("spot_user_state", address))
+        return self.spot_state
 
     def user_rate_limit(self, address: str):
         self.calls.append(("user_rate_limit", address))
@@ -180,6 +186,19 @@ def test_classify_order_status_handles_common_terminal_and_open_shapes():
     assert classify_order_status({"response": {"data": {"statuses": [{"status": "rejected"}]}}})[0] == IntentStatus.REJECTED
     assert classify_order_status({"status": "open"})[0] == IntentStatus.ACKED
     assert classify_order_status({"status": "unknown"})[0] is None
+
+
+def test_classify_order_status_handles_documented_terminal_variants():
+    scheduled_status, scheduled_exchange = classify_order_status({"status": "scheduledCancel"})
+    sibling_status, sibling_exchange = classify_order_status({"status": "siblingFilledCanceled"})
+    rejected_status, rejected_exchange = classify_order_status({"status": "iocCancelRejected"})
+
+    assert scheduled_status == IntentStatus.CANCELED
+    assert scheduled_exchange == "scheduledcancel"
+    assert sibling_status == IntentStatus.CANCELED
+    assert sibling_exchange == "siblingfilledcanceled"
+    assert rejected_status == IntentStatus.REJECTED
+    assert rejected_exchange == "ioccancelrejected"
 
 
 def test_real_adapter_order_status_uses_cloid_specific_query(base_config):
@@ -255,6 +274,7 @@ def test_real_adapter_account_preflight_requires_usable_account_state(base_confi
     assert info.calls == [
         ("user_state", "0xf000000000000000000000000000000000000000"),
         ("open_orders", "0xf000000000000000000000000000000000000000"),
+        ("spot_user_state", "0xf000000000000000000000000000000000000000"),
         ("user_rate_limit", "0xf000000000000000000000000000000000000000"),
         ("user_role", "0xf000000000000000000000000000000000000000"),
         ("query_user_abstraction_state", "0xf000000000000000000000000000000000000000"),
@@ -339,6 +359,18 @@ def test_real_adapter_account_preflight_rejects_unfunded_or_malformed_state(base
     )
     blockers = make_account_preflight_adapter(base_config, unfunded).account_preflight()
     assert "Hyperliquid follower accountValue must be positive before exchange mode" in blockers
+
+    spot_only = AccountPreflightInfo(
+        state={
+            "assetPositions": [],
+            "marginSummary": {"accountValue": "0"},
+            "withdrawable": "0",
+        },
+        spot_state={"balances": [{"coin": "USDC", "total": "691.909846"}]},
+    )
+    blockers = make_account_preflight_adapter(base_config, spot_only).account_preflight()
+    assert any("spot USDC balance is 691.909846" in blocker for blocker in blockers)
+    assert any("Transfer USDC from spot/unified balance" in blocker for blocker in blockers)
 
     malformed = AccountPreflightInfo(state={"assetPositions": {}, "marginSummary": {}})
     blockers = make_account_preflight_adapter(base_config, malformed).account_preflight()
@@ -539,6 +571,57 @@ def test_classify_action_response_handles_documented_cancel_shapes():
     )
 
 
+def test_classify_action_response_rejects_top_level_error_status():
+    top_level = {"status": "err", "response": "Invalid multi-sig outer signer"}
+
+    assert classify_action_response(
+        top_level,
+        expected_size=Decimal("0.01"),
+        action_type="order",
+    ) == (
+        IntentStatus.REJECTED,
+        "rejected",
+        None,
+    )
+    assert classify_action_response(top_level, action_type="cancel") == (
+        IntentStatus.REJECTED,
+        "rejected",
+        None,
+    )
+
+
+def test_classify_action_response_does_not_trust_free_text_terminal_words():
+    malformed_order = {
+        "status": "ok",
+        "response": {
+            "type": "order",
+            "data": {"message": "order not filled yet"},
+        },
+    }
+    assert classify_action_response(
+        malformed_order,
+        expected_size=Decimal("0.01"),
+        action_type="order",
+    ) == (
+        IntentStatus.ACKED,
+        "ambiguous_order_response",
+        None,
+    )
+
+    malformed_cancel = {
+        "status": "ok",
+        "response": {
+            "type": "cancel",
+            "data": {"message": "Order was never placed, already canceled, or filled."},
+        },
+    }
+    assert classify_action_response(malformed_cancel, action_type="cancel") == (
+        IntentStatus.ACKED,
+        "ambiguous_cancel_response",
+        None,
+    )
+
+
 def test_classify_auth_probe_response_requires_ok_without_error():
     assert classify_auth_probe_response({"status": "ok", "response": {"type": "default"}}) == (
         IntentStatus.ACKED,
@@ -552,6 +635,17 @@ def test_classify_auth_probe_response_requires_ok_without_error():
         IntentStatus.REJECTED,
         "ambiguous_auth_probe_response",
     )
+
+
+def test_action_helpers_reject_top_level_error_status():
+    top_level = {"status": "err", "response": "Invalid signer"}
+
+    assert classify_auth_probe_response(top_level) == (IntentStatus.REJECTED, "rejected")
+    assert classify_schedule_cancel_response(top_level, 12345) == (
+        IntentStatus.REJECTED,
+        "rejected",
+    )
+    assert classify_leverage_response(top_level) == (IntentStatus.REJECTED, "rejected")
 
 
 def test_classify_schedule_cancel_response_requires_ok_without_error():

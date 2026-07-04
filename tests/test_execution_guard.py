@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
-from hyperliquid_copytrader.config import OpsConfig
 from hyperliquid_copytrader.copy_engine import AssetMeta
 from hyperliquid_copytrader.guard import ExecutionGuard
 from hyperliquid_copytrader.models import (
@@ -93,6 +92,26 @@ def test_guard_rejects_slippage_and_notional_violations(base_config, store):
     decision = guard.check_intent(too_large, projected_positions={})
     assert not decision.ok
     assert decision.reason == SafeModeReason.RISK_LIMIT
+
+
+def test_guard_uses_wider_slippage_for_reduce_only_closes(base_config, store):
+    guard = make_guard(base_config, store)
+    close_intent = replace(
+        make_intent(
+            side="buy",
+            size=Decimal("0.005"),
+            price=Decimal("90000"),
+            reduce_only=True,
+        ),
+        action=IntentAction.REDUCE,
+    )
+
+    decision = guard.check_intent(
+        close_intent,
+        projected_positions={"BTC": Position("BTC", Decimal("-0.01"))},
+    )
+
+    assert decision.ok
 
 
 def test_guard_rejects_reduce_only_that_increases_exposure(base_config, store):

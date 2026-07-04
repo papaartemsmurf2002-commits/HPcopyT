@@ -11,6 +11,7 @@ import typer
 
 from .config import load_config
 from .models import to_jsonable
+from .ops import readiness_snapshot
 from .service import CopyTraderService
 
 
@@ -43,11 +44,12 @@ def verify(mode: Optional[str] = typer.Option(None, help="Override mode for this
     config = load_config(mode)
     service = CopyTraderService(config)
     preflight_report = service.preflight()
-    dashboard = service.dashboard()
+    dashboard = service.dashboard(security_cached=False)
     payload = {
         "mode": config.mode.value,
         "preflight": preflight_report,
-        "security": service.security_audit(),
+        "readiness": readiness_snapshot(dashboard),
+        "security": dashboard["security"],
         "kill_switch_active": dashboard["ops"]["kill_switch_active"],
         "kill_switch_path": dashboard["ops"]["kill_switch_path"],
         "pending_intent_count": dashboard["ops"]["pending_intent_count"],
@@ -62,6 +64,13 @@ def verify(mode: Optional[str] = typer.Option(None, help="Override mode for this
         },
     }
     _print_json(payload)
+
+
+@app.command()
+def readiness(mode: Optional[str] = typer.Option(None, help="Override mode for this readiness check.")) -> None:
+    _load_env()
+    service = CopyTraderService(load_config(mode))
+    _print_json(service.readiness())
 
 
 @app.command()
@@ -93,6 +102,35 @@ def observe_source(
     _print_json(asyncio.run(service.observe_source_websocket(stop_after_messages=messages)))
 
 
+@app.command("follow-source")
+def follow_source(
+    mode: Optional[str] = typer.Option(None, help="Override mode for websocket-triggered following."),
+    messages: Optional[int] = typer.Option(
+        None,
+        help="Stop after this many non-heartbeat source websocket messages.",
+    ),
+) -> None:
+    _load_env()
+    service = CopyTraderService(load_config(mode))
+    _print_json(asyncio.run(service.follow_source_websocket(stop_after_messages=messages)))
+
+
+@app.command("backfill-source-fills")
+def backfill_source_fills(
+    mode: Optional[str] = typer.Option(None, help="Override mode for this source fill/TWAP backfill."),
+    start_time_ms: Optional[int] = typer.Option(None, help="Inclusive start time in epoch ms."),
+    end_time_ms: Optional[int] = typer.Option(None, help="Inclusive end time in epoch ms."),
+) -> None:
+    _load_env()
+    service = CopyTraderService(load_config(mode))
+    _print_json(
+        service.backfill_source_fills(
+            start_time_ms=start_time_ms,
+            end_time_ms=end_time_ms,
+        )
+    )
+
+
 @app.command()
 def reconcile(mode: Optional[str] = typer.Option(None, help="Override mode for this reconcile.")) -> None:
     _load_env()
@@ -118,6 +156,16 @@ def testnet_smoke(
     _load_env()
     service = CopyTraderService(load_config("testnet"))
     _print_json(service.testnet_smoke(coin=coin, size=Decimal(size)))
+
+
+@app.command("testnet-active-smoke")
+def testnet_active_smoke(
+    coin: str = typer.Option("BTC", help="Symbol to actively fill and close on testnet."),
+    size: str = typer.Option("0.0001", help="Minimum base size to use."),
+) -> None:
+    _load_env()
+    service = CopyTraderService(load_config("testnet"))
+    _print_json(service.testnet_active_smoke(coin=coin, size=Decimal(size)))
 
 
 @app.command()

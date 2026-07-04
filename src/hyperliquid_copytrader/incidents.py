@@ -61,8 +61,8 @@ _GUIDANCE: dict[SafeModeReason, IncidentGuidance] = {
         severity="configuration",
         blocks_new_risk=True,
         automatic_retry=False,
-        required_action="Enable testnet explicitly and resolve exchange-mode preflight blockers.",
-        resume_gate="Testnet preflight must pass.",
+        required_action="Resolve testnet exchange-mode preflight blockers; no extra testnet enable flag is required.",
+        resume_gate="Testnet preflight must pass with credentials, risk caps, local gates, and auth probe.",
     ),
     SafeModeReason.STARTUP_RECONCILE: IncidentGuidance(
         reason=SafeModeReason.STARTUP_RECONCILE,

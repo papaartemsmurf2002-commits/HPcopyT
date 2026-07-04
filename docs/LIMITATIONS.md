@@ -18,8 +18,10 @@ Known limitations:
 - Unified account, portfolio margin, and DEX abstraction are blocked in exchange preflight. They
   require spot-aware equity, borrow/lend, and liquidation-risk accounting before support can be
   added.
-- Dynamic source/follower equity-ratio sizing is not implemented for exchange modes. Setting
-  `HLCT_EQUITY_RATIO` blocks testnet/live preflight instead of silently using an ambiguous scale.
+- Automatic source/follower accountValue sizing is implemented for ordinary perpetual account
+  snapshots. `HLCT_EQUITY_RATIO` is still an explicit override and disables that automatic sizing.
+  Unified account, portfolio margin, and DEX abstraction modes remain blocked separately until
+  their account-value semantics are reviewed.
 - The first implementation focuses on perpetuals, not spot copying.
 - Testnet behavior and liquidity can differ from mainnet.
 - The GUI has same-origin and optional token protection, but it is still intended for localhost
@@ -29,6 +31,9 @@ Known limitations:
 - Journals redact sensitive-key fields and `verify` scans for leaks, but redaction is a last line
   of defense. Production still needs key rotation, scoped API wallets, encrypted backups, and
   restricted filesystem access.
+- CI and local deployment runbooks are scaffolding for repeatable operation, not proof that an
+  account is safe to trade. Operators still need environment-specific hardening, monitoring,
+  backups, and secret management.
 - Live trading is blocked by default and should stay blocked until canary, monitoring, alerting,
   and production security reviews are complete.
 - No software can be protected from all incidents or all mis-trades. This repo reduces risk by

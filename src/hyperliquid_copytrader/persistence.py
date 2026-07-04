@@ -295,12 +295,58 @@ class SQLiteStore:
         with self.lock:
             return int(self.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 
+    def latest_source_event(self) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM source_events ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else dict(row)
+
     def has_source_event(self, idempotency_key: str) -> bool:
         with self.lock:
             row = self.conn.execute(
                 "SELECT 1 FROM source_events WHERE idempotency_key = ?", (idempotency_key,)
             ).fetchone()
         return row is not None
+
+    def latest_source_event_ts(self, event_types: Iterable[str] | None = None) -> int:
+        where = ""
+        params: tuple[Any, ...] = ()
+        if event_types is not None:
+            values = tuple(event_types)
+            if not values:
+                return 0
+            placeholders = ",".join("?" for _ in values)
+            where = f"WHERE event_type IN ({placeholders})"
+            params = values
+        with self.lock:
+            row = self.conn.execute(
+                f"SELECT max(exchange_ts_ms) FROM source_events {where}",
+                params,
+            ).fetchone()
+        return int(row[0] or 0)
+
+    def latest_source_event_ts_by_subtypes(self, subtypes: Iterable[str]) -> int:
+        values = set(subtypes)
+        if not values:
+            return 0
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT exchange_ts_ms, payload_json FROM source_events WHERE event_type = ?",
+                ("fill",),
+            ).fetchall()
+        latest = 0
+        for row in rows:
+            try:
+                event = json.loads(row["payload_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            payload = event.get("payload") if isinstance(event, dict) else None
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("event_subtype") in values:
+                latest = max(latest, int(row["exchange_ts_ms"] or 0))
+        return latest
 
     def latest_safe_mode(self) -> dict[str, Any] | None:
         with self.lock:
